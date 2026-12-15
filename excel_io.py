@@ -1,0 +1,467 @@
+import io
+import calendar
+from datetime import datetime, date
+from typing import List, Dict, Any, Tuple
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.chart import LineChart, Reference
+
+from spc_engine import evaluate_ok_ng, calc_cpk_imr
+
+THIN_BORDER = Border(
+    left=Side(style="thin", color="BFBFBF"),
+    right=Side(style="thin", color="BFBFBF"),
+    top=Side(style="thin", color="BFBFBF"),
+    bottom=Side(style="thin", color="BFBFBF"),
+)
+
+HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
+SUBHEADER_FILL = PatternFill("solid", fgColor="D9E1F2")
+META_LABEL_FILL = PatternFill("solid", fgColor="EDEDED")
+STAT_LABEL_FILL = PatternFill("solid", fgColor="F2F2F2")
+NG_FILL = PatternFill("solid", fgColor="FFC7CE")
+NG_FONT = Font(color="9C0006", bold=True, size=10)
+HEADER_FONT = Font(color="FFFFFF", bold=True, size=10)
+BOLD_FONT = Font(bold=True, size=10)
+NORMAL_FONT = Font(size=10)
+
+
+def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
+    """
+    Generate a clean, simple flat Excel template for easy PQC data import.
+    """
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Import_Data"
+
+    headers = [
+        "Date", "Model", "Item", "Process", "Shift", "Line",
+        "Time", "Machine", "Needle", "SPL_1", "SPL_2", "SPL_3"
+    ]
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(1, col_idx)
+        cell.fill = HEADER_FILL
+        cell.font = HEADER_FONT
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = THIN_BORDER
+        ws.column_dimensions[get_column_letter(col_idx)].width = 16
+    ws.column_dimensions["D"].width = 24
+
+    # Add 2 sample rows (one Bond Auto, one Push Test)
+    today_str = date.today().strftime("%Y-%m-%d")
+    ws.append([today_str, "SO1C34", "Bond Weight", "FPCB", "Day", "Line 1", "Time 1", "MC1", "#1", 1.95, 1.98, 2.01])
+    ws.append([today_str, "SO1C34", "Push Test", "FPCB AF", "Day", "Line 1", "Time 1", "", "", 1.75, 1.82, 1.69])
+
+    # Second sheet: Reference Master Specs so operators know exact names
+    ws_ref = wb.create_sheet("Master_Specs_Ref")
+    ref_headers = ["Model", "Item_Group", "Item", "Process", "Spec_Type", "USL", "CL", "LSL", "Unit", "Lines", "Machines", "Needles"]
+    ws_ref.append(ref_headers)
+    for col_idx in range(1, len(ref_headers) + 1):
+        c = ws_ref.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        ws_ref.column_dimensions[get_column_letter(col_idx)].width = 18
+
+    for sp in sample_specs:
+        ws_ref.append([
+            sp["model"], sp["item_group"], sp["item"], sp["process"], sp["spec_type"],
+            sp["usl"] if sp["usl"] is not None else "-",
+            sp["cl"] if sp["cl"] is not None else "",
+            sp["lsl"], sp["unit"], sp["lines_csv"], sp["machines_csv"], sp["needles_csv"]
+        ])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Parse uploaded flat Excel file, validate against spec_map[(model, item, process)],
+    and evaluate OK/NG for every row.
+    """
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    ws = wb.active
+
+    rows_out = []
+    errors = []
+    ng_count = 0
+
+    # Read header row
+    header_row = [str(ws.cell(1, c).value or "").strip().lower() for c in range(1, ws.max_column + 1)]
+    required = ["date", "model", "item", "process", "shift", "line", "time", "spl_1", "spl_2", "spl_3"]
+    col_idx = {h: i + 1 for i, h in enumerate(header_row)}
+    missing_cols = [r for r in required if r not in col_idx]
+    if missing_cols:
+        return {"rows": [], "errors": [f"Thiếu cột bắt buộc trong file Excel: {', '.join(missing_cols)}"], "ng_count": 0}
+
+    for r in range(2, ws.max_row + 1):
+        raw_date = ws.cell(r, col_idx["date"]).value
+        model = str(ws.cell(r, col_idx["model"]).value or "").strip()
+        item = str(ws.cell(r, col_idx["item"]).value or "").strip()
+        process = str(ws.cell(r, col_idx["process"]).value or "").strip()
+        if not any([raw_date, model, item, process]):
+            continue
+
+        # Parse date
+        if isinstance(raw_date, datetime):
+            date_str = raw_date.strftime("%Y-%m-%d")
+        elif isinstance(raw_date, date):
+            date_str = raw_date.strftime("%Y-%m-%d")
+        else:
+            date_str = str(raw_date or "").strip()[:10]
+            try:
+                datetime.strptime(date_str, "%Y-%m-%d")
+            except ValueError:
+                errors.append(f"Dòng {r}: Ngày '{raw_date}' không đúng định dạng YYYY-MM-DD.")
+                continue
+
+        spec = spec_map.get((model, item, process))
+        if not spec:
+            errors.append(f"Dòng {r}: Không tìm thấy cấu hình Spec cho ({model} / {item} / {process}).")
+            continue
+
+        shift = str(ws.cell(r, col_idx["shift"]).value or "Day").strip()
+        line = str(ws.cell(r, col_idx["line"]).value or "").strip()
+        time_slot = str(ws.cell(r, col_idx["time"]).value or "Time 1").strip()
+        machine = str(ws.cell(r, col_idx["machine"]).value or "").strip() if "machine" in col_idx else ""
+        needle = str(ws.cell(r, col_idx["needle"]).value or "").strip() if "needle" in col_idx else ""
+
+        spl_vals = []
+        valid_num = True
+        for k in ["spl_1", "spl_2", "spl_3"]:
+            v = ws.cell(r, col_idx[k]).value
+            if v is None or str(v).strip() == "":
+                spl_vals.append(None)
+            else:
+                try:
+                    spl_vals.append(float(v))
+                except (ValueError, TypeError):
+                    errors.append(f"Dòng {r}: Giá trị {k.upper()}='{v}' không phải số hợp lệ.")
+                    valid_num = False
+                    break
+        if not valid_num:
+            continue
+        if all(v is None for v in spl_vals):
+            errors.append(f"Dòng {r}: Cả 3 mẫu SPL đều trống.")
+            continue
+
+        status, ng_details = evaluate_ok_ng(spl_vals, spec["spec_type"], spec["usl"], spec["lsl"])
+        if status == "NG":
+            ng_count += 1
+
+        rows_out.append({
+            "row_num": r,
+            "measure_date": date_str,
+            "model": model,
+            "item": item,
+            "process": process,
+            "shift": shift,
+            "line": line,
+            "time_slot": time_slot,
+            "machine": machine,
+            "needle": needle,
+            "spl_1": spl_vals[0],
+            "spl_2": spl_vals[1],
+            "spl_3": spl_vals[2],
+            "status": status,
+            "ng_details": ng_details,
+        })
+
+    return {"rows": rows_out, "errors": errors, "ng_count": ng_count}
+
+
+def export_monitoring_excel(
+    month_ym: str,
+    item_group: str,
+    specs: List[Dict[str, Any]],
+    measurements: List[Dict[str, Any]],
+) -> bytes:
+    """
+    Export full PQC Monitoring workbook (.xlsx) for a given YYYY-MM and item_group ('Bond Auto' or 'Push Test'),
+    creating 1 sheet per process with Metadata/Spec block, Monthly/Daily stats, I-MR Cpk,
+    daily matrix (1..days_in_month), NG red highlights, bottom summary table, and embedded LineChart!
+    """
+    year, month = map(int, month_ym.split("-"))
+    days_in_month = calendar.monthrange(year, month)[1]
+    month_abbr = calendar.month_abbr[month]
+
+    wb = openpyxl.Workbook()
+    # Remove default sheet after creating process sheets
+    default_ws = wb.active
+
+    # Index measurements by process -> combo_key -> day -> [spl1, spl2, spl3]
+    by_proc: Dict[str, List[Dict[str, Any]]] = {}
+    for m in measurements:
+        by_proc.setdefault(m["process"], []).append(m)
+
+    for sp in specs:
+        proc_name = sp["process"]
+        # Excel sheet title max 31 chars, no invalid chars
+        safe_title = proc_name.replace("/", "-").replace("\\", "-").replace("*", "").replace("?", "").replace("[", "").replace("]", "")[:31]
+        ws = wb.create_sheet(title=safe_title)
+        ws.views.sheetView[0].showGridLines = True
+
+        # Start day columns at H (col 8) for uniform clean layout across both Bond Auto & Push Test
+        day_start_col = 8  # H
+        day_end_col = day_start_col + days_in_month - 1
+        end_col_let = get_column_letter(day_end_col)
+
+        # 1. Metadata & Spec Block (Rows 2..10, Cols B..E)
+        meta_rows = [
+            ("Model", sp["model"]),
+            ("Process", sp["process"]),
+            ("Item", sp["item"]),
+            ("Spec", sp["spec_text"] or (f">= {sp['lsl']}" if sp["spec_type"] == "1-sided" else f"{sp['lsl']} ~ {sp['usl']}")),
+            ("USL", sp["usl"] if (sp["spec_type"] == "2-sided" and sp["usl"] is not None) else "-"),
+            ("CL", sp["cl"] if (sp["spec_type"] == "2-sided" and sp["cl"] is not None) else "-"),
+            ("LSL", sp["lsl"]),
+            ("Đơn vị", sp["unit"]),
+            ("Machine", sp["measure_machine"]),
+        ]
+        for idx, (lbl, val) in enumerate(meta_rows, start=2):
+            c_lbl = ws.cell(idx, 2, lbl)
+            c_lbl.fill = META_LABEL_FILL
+            c_lbl.font = BOLD_FONT
+            c_lbl.border = THIN_BORDER
+            ws.merge_cells(start_row=idx, start_column=2, end_row=idx, end_column=3)
+            ws.cell(idx, 3).border = THIN_BORDER
+
+            c_val = ws.cell(idx, 4, val)
+            c_val.font = BOLD_FONT if lbl in ("Model", "Process", "USL", "LSL") else NORMAL_FONT
+            c_val.alignment = Alignment(horizontal="center")
+            c_val.border = THIN_BORDER
+            ws.merge_cells(start_row=idx, start_column=4, end_row=idx, end_column=6)
+            ws.cell(idx, 5).border = THIN_BORDER
+            ws.cell(idx, 6).border = THIN_BORDER
+
+        # Title bar row 12
+        ws.merge_cells(start_row=12, start_column=2, end_row=12, end_column=day_end_col)
+        t_cell = ws.cell(12, 2, f"PQC MONITORING - {sp['model']} | {sp['process']} ({month_abbr}-{year})")
+        t_cell.fill = HEADER_FILL
+        t_cell.font = HEADER_FONT
+        t_cell.alignment = Alignment(horizontal="left", vertical="center")
+
+        # 2. Build Matrix Rows (starting at row 19)
+        # Determine combinations from Master Spec OR actual measurements
+        proc_meas = by_proc.get(proc_name, [])
+        shifts = ["Day", "Night"]
+        lines = [x.strip() for x in sp["lines_csv"].split(",") if x.strip()] or ["Line 1"]
+        times = ["Time 1", "Time 2"] if sp["item_group"] == "Bond Auto" else ["Time 1"]
+        machines = [x.strip() for x in sp["machines_csv"].split(",") if x.strip()] or [""]
+        needles = [x.strip() for x in sp["needles_csv"].split(",") if x.strip()] or [""]
+
+        # Also include any extra combos present in measurements
+        combo_set = []
+        seen_combos = set()
+        for sh in shifts:
+            for ln in lines:
+                for tm in times:
+                    for mc in machines:
+                        for nd in needles:
+                            key = (sh, ln, tm, mc, nd)
+                            if key not in seen_combos:
+                                seen_combos.add(key)
+                                combo_set.append(key)
+
+        for m in proc_meas:
+            key = (m["shift"], m["line"], m["time_slot"], m["machine"] or "", m["needle"] or "")
+            if key not in seen_combos:
+                seen_combos.add(key)
+                combo_set.append(key)
+
+        # Map (combo_key, day_int) -> [spl1, spl2, spl3]
+        meas_lookup: Dict[Tuple[Tuple[str, str, str, str, str], int], List[Any]] = {}
+        day_values_for_cpk: Dict[int, List[float]] = {d: [] for d in range(1, days_in_month + 1)}
+        for m in proc_meas:
+            d_int = int(m["measure_date"].split("-")[2])
+            key = (m["shift"], m["line"], m["time_slot"], m["machine"] or "", m["needle"] or "")
+            vals = [m["spl_1"], m["spl_2"], m["spl_3"]]
+            meas_lookup[(key, d_int)] = vals
+            for v in vals:
+                if v is not None:
+                    day_values_for_cpk[d_int].append(float(v))
+
+        # Header Row 18
+        col_headers = ["Shift", "Line", "Time", "Machine", "Needle", "SPL"]
+        for c_i, h_text in enumerate(col_headers, start=2):
+            c = ws.cell(18, c_i, h_text)
+            c.fill = HEADER_FILL
+            c.font = HEADER_FONT
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            c.border = THIN_BORDER
+
+        for d in range(1, days_in_month + 1):
+            c = ws.cell(18, day_start_col + d - 1, f"{d}-{month_abbr}")
+            c.fill = HEADER_FILL
+            c.font = HEADER_FONT
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            c.border = THIN_BORDER
+
+        data_start_row = 19
+        curr_row = data_start_row
+        combo_row_ranges = []  # (key, start_r, end_r)
+
+        for key in combo_set:
+            sh, ln, tm, mc, nd = key
+            start_r = curr_row
+            for spl_idx in range(1, 4):
+                ws.cell(curr_row, 2, sh).border = THIN_BORDER
+                ws.cell(curr_row, 3, ln).border = THIN_BORDER
+                ws.cell(curr_row, 4, tm).border = THIN_BORDER
+                ws.cell(curr_row, 5, mc if mc else "-").border = THIN_BORDER
+                ws.cell(curr_row, 6, nd if nd else "-").border = THIN_BORDER
+                c_spl = ws.cell(curr_row, 7, f"#{spl_idx}")
+                c_spl.alignment = Alignment(horizontal="center")
+                c_spl.border = THIN_BORDER
+
+                for d in range(1, days_in_month + 1):
+                    col_i = day_start_col + d - 1
+                    cell = ws.cell(curr_row, col_i)
+                    cell.border = THIN_BORDER
+                    cell.alignment = Alignment(horizontal="center")
+                    vals = meas_lookup.get((key, d))
+                    if vals and vals[spl_idx - 1] is not None:
+                        val = vals[spl_idx - 1]
+                        cell.value = val
+                        cell.number_format = "0.000" if sp["item_group"] == "Bond Auto" else "0.00"
+                        # Highlight NG
+                        is_ng = (val < sp["lsl"]) or (sp["spec_type"] == "2-sided" and sp["usl"] is not None and val > sp["usl"])
+                        if is_ng:
+                            cell.fill = NG_FILL
+                            cell.font = NG_FONT
+                curr_row += 1
+            combo_row_ranges.append((key, start_r, curr_row - 1))
+
+        data_end_row = curr_row - 1
+
+        # 3. Monthly (M) & Daily (D) Statistics Block (Rows 13..17)
+        stat_defs = [
+            (13, "Min (M)", "Min (D)", "MIN", 5),
+            (14, "Max (M)", "Max (D)", "MAX", 4),
+            (15, "X (M)", "X (D)", "AVERAGE", 1),
+            (16, "σ (M)", "σ (D)", "STDEV.S", 7),
+        ]
+        for r_idx, m_lbl, d_lbl, func_name, sub_code in stat_defs:
+            c_ml = ws.cell(r_idx, 2, m_lbl)
+            c_ml.fill = STAT_LABEL_FILL
+            c_ml.font = BOLD_FONT
+            c_ml.border = THIN_BORDER
+            ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=3)
+            ws.cell(r_idx, 3).border = THIN_BORDER
+
+            c_mv = ws.cell(r_idx, 4, f'=IFERROR({func_name}(H${data_start_row}:{end_col_let}${data_end_row}),"-")')
+            c_mv.font = BOLD_FONT
+            c_mv.alignment = Alignment(horizontal="center")
+            c_mv.number_format = "0.000"
+            c_mv.border = THIN_BORDER
+            ws.merge_cells(start_row=r_idx, start_column=4, end_row=r_idx, end_column=6)
+            ws.cell(r_idx, 5).border = THIN_BORDER
+            ws.cell(r_idx, 6).border = THIN_BORDER
+
+            c_dl = ws.cell(r_idx, 7, d_lbl)
+            c_dl.fill = STAT_LABEL_FILL
+            c_dl.font = BOLD_FONT
+            c_dl.alignment = Alignment(horizontal="center")
+            c_dl.border = THIN_BORDER
+
+            for d in range(1, days_in_month + 1):
+                col_i = day_start_col + d - 1
+                col_let = get_column_letter(col_i)
+                c_dv = ws.cell(r_idx, col_i, f'=IFERROR(SUBTOTAL({sub_code},{col_let}${data_start_row}:{col_let}${data_end_row}),"-")')
+                c_dv.alignment = Alignment(horizontal="center")
+                c_dv.number_format = "0.000"
+                c_dv.border = THIN_BORDER
+
+        # Row 17: Cpk (M) and Cpk (D) (computed accurately via I-MR in Python so all Excel versions display cleanly)
+        ws.cell(17, 2, "Cpk (M)").fill = STAT_LABEL_FILL
+        ws.cell(17, 2).font = BOLD_FONT
+        ws.cell(17, 2).border = THIN_BORDER
+        ws.merge_cells(start_row=17, start_column=2, end_row=17, end_column=3)
+        ws.cell(17, 3).border = THIN_BORDER
+
+        c_cpk_m = ws.cell(17, 4, f'=IFERROR(AVERAGE(H17:{end_col_let}17),"-")')
+        c_cpk_m.font = BOLD_FONT
+        c_cpk_m.alignment = Alignment(horizontal="center")
+        c_cpk_m.number_format = "0.00"
+        c_cpk_m.border = THIN_BORDER
+        ws.merge_cells(start_row=17, start_column=4, end_row=17, end_column=6)
+        ws.cell(17, 5).border = THIN_BORDER
+        ws.cell(17, 6).border = THIN_BORDER
+
+        c_cpk_dl = ws.cell(17, 7, "Cpk (D)")
+        c_cpk_dl.fill = STAT_LABEL_FILL
+        c_cpk_dl.font = BOLD_FONT
+        c_cpk_dl.alignment = Alignment(horizontal="center")
+        c_cpk_dl.border = THIN_BORDER
+
+        for d in range(1, days_in_month + 1):
+            col_i = day_start_col + d - 1
+            cpk_val = calc_cpk_imr(day_values_for_cpk[d], sp["spec_type"], sp["usl"], sp["lsl"])
+            c_cpk_d = ws.cell(17, col_i, cpk_val if cpk_val is not None else "-")
+            c_cpk_d.alignment = Alignment(horizontal="center")
+            c_cpk_d.border = THIN_BORDER
+            if cpk_val is not None:
+                c_cpk_d.number_format = "0.00"
+                if cpk_val < 1.33:
+                    c_cpk_d.fill = NG_FILL
+                    c_cpk_d.font = NG_FONT
+
+        # 4. Bottom Summary Table (Group Averages)
+        sum_row = data_end_row + 2
+        ws.cell(sum_row, 2, "Summary (Group Average)").font = BOLD_FONT
+        sum_row += 1
+        for key, sr, er in combo_row_ranges:
+            sh, ln, tm, mc, nd = key
+            ws.cell(sum_row, 2, sh).border = THIN_BORDER
+            ws.cell(sum_row, 3, ln).border = THIN_BORDER
+            ws.cell(sum_row, 4, tm).border = THIN_BORDER
+            ws.cell(sum_row, 5, mc if mc else "-").border = THIN_BORDER
+            ws.cell(sum_row, 6, nd if nd else "-").border = THIN_BORDER
+            ws.cell(sum_row, 7, "AVG").border = THIN_BORDER
+            for d in range(1, days_in_month + 1):
+                col_i = day_start_col + d - 1
+                col_let = get_column_letter(col_i)
+                c_avg = ws.cell(sum_row, col_i, f'=IFERROR(ROUND(AVERAGE({col_let}{sr}:{col_let}{er}),3),"")')
+                c_avg.border = THIN_BORDER
+                c_avg.alignment = Alignment(horizontal="center")
+            sum_row += 1
+
+        # 5. Embedded Native Excel LineChart (Header area H2:AL10)
+        chart = LineChart()
+        chart.title = f"{sp['item'].upper()} - {sp['process']}"
+        chart.style = 10
+        chart.y_axis.title = sp["unit"]
+        chart.x_axis.title = "Date"
+        chart.height = 4.8
+        chart.width = 24.0
+
+        cats = Reference(ws, min_col=day_start_col, max_col=day_end_col, min_row=18)
+        for stat_r in (13, 14, 15):  # Min (D), Max (D), X (D)
+            data_ref = Reference(ws, min_col=day_start_col - 1, max_col=day_end_col, min_row=stat_r)
+            chart.add_data(data_ref, from_rows=True, titles_from_data=True)
+        chart.set_categories(cats)
+
+        # Style lines cleanly
+        colors = ["4472C4", "ED7D31", "70AD47"]
+        for s_idx, s in enumerate(chart.series):
+            s.graphicalProperties.line.solidFill = colors[s_idx % len(colors)]
+            s.graphicalProperties.line.width = 20000
+
+        ws.add_chart(chart, "H2")
+
+        # Column widths
+        ws.column_dimensions["A"].width = 2
+        for col_i, w in [(2, 9), (3, 10), (4, 9), (5, 11), (6, 9), (7, 9)]:
+            ws.column_dimensions[get_column_letter(col_i)].width = w
+        for d in range(1, days_in_month + 1):
+            ws.column_dimensions[get_column_letter(day_start_col + d - 1)].width = 8.5
+
+    if len(wb.sheetnames) > 1:
+        wb.remove(default_ws)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

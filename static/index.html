@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>O-PMS — PQC Monitoring System</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+
+  <!-- AUTH SCREEN -->
+  <div id="auth-screen" class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-lg border border-slate-200 w-full max-w-md p-8">
+      <div class="text-center mb-6">
+        <div class="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-blue-600 text-white font-bold text-xl mb-3">O-PMS</div>
+        <h1 class="text-2xl font-bold text-slate-900">O-PMS Monitoring System</h1>
+        <p class="text-sm text-slate-500 mt-1">Bond Auto & Push Test Management</p>
+      </div>
+
+      <div class="flex border-b border-slate-200 mb-5">
+        <button id="tab-login-btn" onclick="toggleAuthTab('login')" class="flex-1 py-2 text-sm font-semibold border-b-2 border-blue-600 text-blue-600">Đăng nhập</button>
+        <button id="tab-reg-btn" onclick="toggleAuthTab('register')" class="flex-1 py-2 text-sm font-semibold border-b-2 border-transparent text-slate-500">Đăng ký</button>
+      </div>
+
+      <div id="auth-error" class="hidden mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm"></div>
+
+      <!-- Login Form -->
+      <form id="login-form" onsubmit="handleLogin(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Email</label>
+          <input id="login-email" type="email" required placeholder="admin@pqc.local" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Mật khẩu</label>
+          <input id="login-pass" type="password" required placeholder="••••••••" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none" />
+        </div>
+        <button type="submit" class="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-sm transition">Đăng nhập</button>
+        <div class="text-xs text-slate-400 bg-slate-50 p-3 rounded-lg border border-slate-200">
+          <div><strong>Admin mẫu:</strong> admin@pqc.local / Admin@123</div>
+          <div><strong>Operator mẫu:</strong> pqc@pqc.local / Pqc@123</div>
+        </div>
+      </form>
+
+      <!-- Register Form -->
+      <form id="register-form" onsubmit="handleRegister(event)" class="hidden space-y-4">
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Họ và tên</label>
+          <input id="reg-name" type="text" required placeholder="Nguyễn Văn A" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Email</label>
+          <input id="reg-email" type="email" required placeholder="user@company.com" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Mật khẩu</label>
+          <input id="reg-pass" type="password" required minlength="6" placeholder="Tối thiểu 6 ký tự" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+        </div>
+        <button type="submit" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg text-sm transition">Tạo tài khoản</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="app-screen" class="hidden min-h-screen flex flex-col">
+    <!-- Top Navbar -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+      <div class="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <span class="px-2.5 py-1 bg-blue-600 text-white font-bold rounded-lg text-sm">O-PMS</span>
+          <span class="font-bold text-slate-800 hidden sm:inline">Monitoring & SPC System</span>
+        </div>
+        <nav class="flex items-center gap-1 sm:gap-2 text-sm">
+          <button onclick="switchTab('dashboard')" id="nav-dashboard" class="nav-btn px-3 py-1.5 rounded-lg font-medium bg-blue-50 text-blue-700">Dashboard & Xuất Excel</button>
+          <button onclick="switchTab('entry')" id="nav-entry" class="nav-btn px-3 py-1.5 rounded-lg font-medium text-slate-600 hover:bg-slate-100">Nhập liệu & Import</button>
+          <button onclick="switchTab('specs')" id="nav-specs" class="nav-btn px-3 py-1.5 rounded-lg font-medium text-slate-600 hover:bg-slate-100">Spec & Lịch sử</button>
+          <button onclick="switchTab('users')" id="nav-users" class="nav-btn hidden px-3 py-1.5 rounded-lg font-medium text-slate-600 hover:bg-slate-100">Người dùng</button>
+        </nav>
+        <div class="flex items-center gap-3">
+          <div class="text-right hidden md:block">
+            <div id="user-name-lbl" class="text-xs font-semibold text-slate-800"></div>
+            <div id="user-role-lbl" class="text-[11px] text-slate-500 uppercase"></div>
+          </div>
+          <button onclick="handleLogout()" class="px-3 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg">Đăng xuất</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Global Toast / NG Alert Banner -->
+    <div id="global-ng-banner" class="hidden bg-red-600 text-white text-sm py-2 px-4">
+      <div class="max-w-7xl mx-auto flex items-center justify-between">
+        <span id="global-ng-text" class="font-medium"></span>
+        <button onclick="filterOnlyNG()" class="underline text-xs font-semibold bg-white/20 px-2.5 py-1 rounded">Xem các điểm NG</button>
+      </div>
+    </div>
+
+    <main class="max-w-7xl w-full mx-auto p-4 sm:p-6 flex-1">
+
+      <!-- TAB 1: DASHBOARD & EXPORT -->
+      <section id="tab-dashboard" class="space-y-6">
+        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-wrap gap-3 items-end justify-between">
+          <div class="flex flex-wrap gap-3 items-end">
+            <div>
+              <label class="block text-xs font-medium text-slate-500 mb-1">Tháng</label>
+              <input id="dash-month" type="month" onchange="loadDashboard()" class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-500 mb-1">Model</label>
+              <select id="dash-model" onchange="loadDashboard()" class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm"></select>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-500 mb-1">Công đoạn (Process)</label>
+              <select id="dash-process" onchange="loadDashboard()" class="px-3 py-1.5 border border-slate-300 rounded-lg text-sm min-w-[210px]"></select>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            <button onclick="exportExcel('Bond Auto')" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-sm">
+              ↓ Xuất Excel Bond Auto (có Chart)
+            </button>
+            <button onclick="exportExcel('Push Test')" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-sm">
+              ↓ Xuất Excel Push Test (có Chart)
+            </button>
+          </div>
+        </div>
+
+        <!-- KPI Cards -->
+        <div class="grid grid-cols-2 md:grid-cols-6 gap-3">
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><div class="text-xs text-slate-500">Spec</div><div id="kpi-spec" class="text-base font-bold text-slate-900 mt-1">-</div></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><div class="text-xs text-slate-500">Min (M)</div><div id="kpi-min" class="text-lg font-bold text-blue-600 mt-1">-</div></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><div class="text-xs text-slate-500">Max (M)</div><div id="kpi-max" class="text-lg font-bold text-orange-600 mt-1">-</div></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><div class="text-xs text-slate-500">Mean X (M)</div><div id="kpi-mean" class="text-lg font-bold text-emerald-600 mt-1">-</div></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><div class="text-xs text-slate-500">Cpk (M) [I-MR]</div><div id="kpi-cpk" class="text-lg font-bold text-slate-900 mt-1">-</div></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><div class="text-xs text-slate-500">Số điểm NG</div><div id="kpi-ng" class="text-lg font-bold text-red-600 mt-1">0</div></div>
+        </div>
+
+        <!-- Web Trend Chart -->
+        <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="font-bold text-slate-800 text-sm">Biểu đồ xu hướng theo ngày — Min(D) / Max(D) / X(D)</h2>
+            <span id="chart-unit-lbl" class="text-xs text-slate-500"></span>
+          </div>
+          <div class="h-72"><canvas id="trendChart"></canvas></div>
+        </div>
+
+        <!-- Measurements Table -->
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-bold text-slate-800 text-sm">Dữ liệu đo chi tiết</h2>
+            <div class="flex items-center gap-2">
+              <label class="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 bg-red-50 px-2.5 py-1.5 rounded-lg cursor-pointer">
+                <input type="checkbox" id="filter-ng-only" onchange="loadMeasurementsTable()" class="rounded text-red-600" />
+                Chỉ xem các điểm NG
+              </label>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-100 text-slate-600 uppercase">
+                <tr>
+                  <th class="p-2.5">Ngày</th><th class="p-2.5">Công đoạn</th><th class="p-2.5">Shift</th>
+                  <th class="p-2.5">Line</th><th class="p-2.5">Time</th><th class="p-2.5">MC / Needle</th>
+                  <th class="p-2.5">SPL #1</th><th class="p-2.5">SPL #2</th><th class="p-2.5">SPL #3</th>
+                  <th class="p-2.5">Phán định</th><th class="p-2.5">Chi tiết</th><th class="p-2.5">Xóa</th>
+                </tr>
+              </thead>
+              <tbody id="meas-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: ENTRY & IMPORT EXCEL -->
+      <section id="tab-entry" class="hidden space-y-6">
+        <div class="grid md:grid-cols-2 gap-6">
+          <!-- Import Excel Card -->
+          <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="font-bold text-slate-800">1. Import từ file Excel đơn giản</h2>
+              <a href="/api/import-template" class="text-xs font-semibold text-blue-600 hover:underline">↓ Tải file mẫu chuẩn</a>
+            </div>
+            <p class="text-xs text-slate-500">Upload file Excel dạng bảng phẳng (1 dòng = 1 lần đo 3 mẫu SPL). Hệ thống sẽ kiểm tra Spec và cảnh báo NG ngay trước khi lưu.</p>
+            <input id="import-file-input" type="file" accept=".xlsx" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" />
+            <button onclick="previewImport()" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg">Kiểm tra & Preview dữ liệu</button>
+          </div>
+
+          <!-- Single Manual Entry Card -->
+          <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <h2 class="font-bold text-slate-800">2. Nhập liệu trực tiếp</h2>
+            <form onsubmit="submitSingleEntry(event)" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              <div><label class="text-slate-500">Ngày</label><input id="ent-date" type="date" required class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div><label class="text-slate-500">Model</label><input id="ent-model" type="text" value="SO1C34" required class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div><label class="text-slate-500">Công đoạn</label><select id="ent-process" onchange="syncEntryItem()" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"></select></div>
+              <div><label class="text-slate-500">Item</label><input id="ent-item" type="text" readonly class="w-full mt-0.5 px-2 py-1.5 border rounded-lg bg-slate-50" /></div>
+              <div><label class="text-slate-500">Shift</label><select id="ent-shift" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"><option>Day</option><option>Night</option></select></div>
+              <div><label class="text-slate-500">Line</label><input id="ent-line" type="text" value="Line 1" required class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div><label class="text-slate-500">Time</label><select id="ent-time" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"><option>Time 1</option><option>Time 2</option></select></div>
+              <div><label class="text-slate-500">Machine</label><input id="ent-mc" type="text" value="MC1" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div><label class="text-slate-500">Needle</label><input id="ent-nd" type="text" value="#1" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div><label class="text-slate-500">SPL #1</label><input id="ent-s1" type="number" step="any" required class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div><label class="text-slate-500">SPL #2</label><input id="ent-s2" type="number" step="any" required class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div><label class="text-slate-500">SPL #3</label><input id="ent-s3" type="number" step="any" required class="w-full mt-0.5 px-2 py-1.5 border rounded-lg" /></div>
+              <div class="col-span-2 sm:col-span-3 pt-1">
+                <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg">Lưu & Phán định OK/NG</button>
+              </div>
+            </form>
+            <div id="entry-result-msg" class="hidden p-2.5 rounded-lg text-xs font-medium"></div>
+          </div>
+        </div>
+
+        <!-- Import Preview Box -->
+        <div id="import-preview-box" class="hidden bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="font-bold text-slate-800 text-sm">Kết quả Preview Import</h3>
+              <p id="import-summary-lbl" class="text-xs text-slate-500 mt-0.5"></p>
+            </div>
+            <button onclick="confirmImport()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg">Xác nhận Lưu vào hệ thống</button>
+          </div>
+          <div id="import-errors-box" class="hidden p-3 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs space-y-1"></div>
+          <div class="overflow-x-auto max-h-96">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-100 text-slate-600">
+                <tr>
+                  <th class="p-2">Dòng</th><th class="p-2">Ngày</th><th class="p-2">Process</th><th class="p-2">Line / MC</th>
+                  <th class="p-2">SPL #1</th><th class="p-2">SPL #2</th><th class="p-2">SPL #3</th>
+                  <th class="p-2">Phán định</th><th class="p-2">Chi tiết NG</th>
+                </tr>
+              </thead>
+              <tbody id="import-preview-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: SPECS & AUDIT LOG -->
+      <section id="tab-specs" class="hidden space-y-6">
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="p-4 border-b border-slate-200 flex items-center justify-between">
+            <h2 class="font-bold text-slate-800 text-sm">Danh mục Model / Item / Công đoạn & Spec quản lý</h2>
+            <button id="btn-add-spec" onclick="openSpecModal()" class="hidden px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg">+ Thêm Spec mới</button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-100 text-slate-600">
+                <tr>
+                  <th class="p-2.5">Nhóm</th><th class="p-2.5">Model</th><th class="p-2.5">Item</th><th class="p-2.5">Công đoạn</th>
+                  <th class="p-2.5">Loại</th><th class="p-2.5">USL</th><th class="p-2.5">CL</th><th class="p-2.5">LSL</th>
+                  <th class="p-2.5">Đơn vị</th><th class="p-2.5 admin-col hidden">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="specs-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Audit Log -->
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="p-4 border-b border-slate-200">
+            <h2 class="font-bold text-slate-800 text-sm">Lịch sử quản lý thay đổi (Audit Log)</h2>
+          </div>
+          <div class="overflow-x-auto max-h-80">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-100 text-slate-600">
+                <tr>
+                  <th class="p-2.5">Thời gian</th><th class="p-2.5">Người thực hiện</th><th class="p-2.5">Hành động</th>
+                  <th class="p-2.5">Đối tượng</th><th class="p-2.5">Giá trị cũ</th><th class="p-2.5">Giá trị mới</th><th class="p-2.5">Lý do</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: USER MANAGEMENT (ADMIN ONLY) -->
+      <section id="tab-users" class="hidden space-y-4">
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="p-4 border-b border-slate-200 flex items-center justify-between">
+            <h2 class="font-bold text-slate-800 text-sm">Quản lý Người dùng</h2>
+            <button onclick="openUserModal()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg">+ Thêm người dùng</button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-100 text-slate-600">
+                <tr>
+                  <th class="p-2.5">ID</th><th class="p-2.5">Họ tên</th><th class="p-2.5">Email</th>
+                  <th class="p-2.5">Quyền (Role)</th><th class="p-2.5">Trạng thái</th><th class="p-2.5">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="users-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- SPEC MODAL -->
+  <div id="spec-modal" class="hidden fixed inset-0 bg-black/40 z-30 flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <h3 id="spec-modal-title" class="font-bold text-slate-800">Thêm / Sửa Spec</h3>
+      <form onsubmit="saveSpec(event)" class="grid grid-cols-2 gap-3 text-xs">
+        <input type="hidden" id="sp-id" />
+        <div><label>Model</label><input id="sp-model" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Nhóm Item</label><select id="sp-group" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg"><option>Bond Auto</option><option>Push Test</option></select></div>
+        <div><label>Item</label><input id="sp-item" required placeholder="Bond Weight / Grease / Push Test" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Công đoạn (Process)</label><input id="sp-process" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Loại Spec</label><select id="sp-type" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg"><option value="2-sided">2-sided (USL & LSL)</option><option value="1-sided">1-sided (Chỉ LSL)</option></select></div>
+        <div><label>Spec Text</label><input id="sp-text" placeholder="1.98±0.32mg" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>USL (để trống nếu 1-sided)</label><input id="sp-usl" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>CL</label><input id="sp-cl" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>LSL *</label><input id="sp-lsl" type="number" step="any" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Đơn vị *</label><input id="sp-unit" required placeholder="mg / Kgf" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Thiết bị đo</label><input id="sp-mm" value="A&D _BM22" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Lines (cách dấu phẩy)</label><input id="sp-lines" value="Line 1,Line 2,Line 3,Line 4,Line 5" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Machines</label><input id="sp-mcs" value="MC1,MC2" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Needles</label><input id="sp-nds" value="#1,#2" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div class="col-span-2"><label class="text-red-600 font-semibold">Lý do thay đổi (Bắt buộc khi sửa Spec) *</label><input id="sp-reason" placeholder="VD: Cập nhật spec theo ECN mới..." class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div class="col-span-2 flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeSpecModal()" class="px-4 py-2 bg-slate-100 rounded-lg font-medium">Hủy</button>
+          <button type="submit" class="px-4 py-2 bg-blue-600 text-white rounded-lg font-semibold">Lưu Spec</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- USER MODAL -->
+  <div id="user-modal" class="hidden fixed inset-0 bg-black/40 z-30 flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl max-w-md w-full p-6 space-y-4">
+      <h3 id="user-modal-title" class="font-bold text-slate-800">Thêm / Sửa Người dùng</h3>
+      <form onsubmit="saveUser(event)" class="space-y-3 text-xs">
+        <input type="hidden" id="u-id" />
+        <div><label>Họ tên</label><input id="u-name" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Email</label><input id="u-email" type="email" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Quyền</label><select id="u-role" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg"><option value="operator">operator (PQC)</option><option value="admin">admin</option></select></div>
+        <div><label>Trạng thái</label><select id="u-active" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg"><option value="1">Hoạt động</option><option value="0">Đã khóa</option></select></div>
+        <div><label>Mật khẩu (để trống nếu giữ nguyên khi sửa)</label><input id="u-pass" type="password" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeUserModal()" class="px-4 py-2 bg-slate-100 rounded-lg font-medium">Hủy</button>
+          <button type="submit" class="px-4 py-2 bg-blue-600 text-white rounded-lg font-semibold">Lưu</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+<script>
+let currentUser = null;
+let allSpecs = [];
+let previewRowsCache = [];
+let trendChartInstance = null;
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, { headers: { "Content-Type": "application/json", ...(opts.headers || {}) }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || "Lỗi hệ thống");
+  return data;
+}
+
+function toggleAuthTab(mode) {
+  document.getElementById("auth-error").classList.add("hidden");
+  document.getElementById("login-form").classList.toggle("hidden", mode !== "login");
+  document.getElementById("register-form").classList.toggle("hidden", mode !== "register");
+  document.getElementById("tab-login-btn").className = mode === "login" ? "flex-1 py-2 text-sm font-semibold border-b-2 border-blue-600 text-blue-600" : "flex-1 py-2 text-sm font-semibold border-b-2 border-transparent text-slate-500";
+  document.getElementById("tab-reg-btn").className = mode === "register" ? "flex-1 py-2 text-sm font-semibold border-b-2 border-blue-600 text-blue-600" : "flex-1 py-2 text-sm font-semibold border-b-2 border-transparent text-slate-500";
+}
+
+function showAuthError(msg) {
+  const el = document.getElementById("auth-error");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+async function handleLogin(e) {
+  e.preventDefault();
+  try {
+    const data = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: document.getElementById("login-email").value, password: document.getElementById("login-pass").value }) });
+    currentUser = data.user;
+    enterApp();
+  } catch (err) { showAuthError(err.message); }
+}
+
+async function handleRegister(e) {
+  e.preventDefault();
+  try {
+    const data = await api("/api/auth/register", { method: "POST", body: JSON.stringify({ full_name: document.getElementById("reg-name").value, email: document.getElementById("reg-email").value, password: document.getElementById("reg-pass").value }) });
+    currentUser = data.user;
+    enterApp();
+  } catch (err) { showAuthError(err.message); }
+}
+
+async function handleLogout() {
+  await api("/api/auth/logout", { method: "POST" });
+  location.reload();
+}
+
+async function checkSession() {
+  try {
+    const data = await api("/api/auth/me");
+    currentUser = data.user;
+    enterApp();
+  } catch { /* stay on auth screen */ }
+}
+
+async function enterApp() {
+  document.getElementById("auth-screen").classList.add("hidden");
+  document.getElementById("app-screen").classList.remove("hidden");
+  document.getElementById("user-name-lbl").textContent = currentUser.full_name;
+  document.getElementById("user-role-lbl").textContent = currentUser.role;
+
+  const isAdmin = currentUser.role === "admin";
+  document.getElementById("nav-users").classList.toggle("hidden", !isAdmin);
+  document.getElementById("btn-add-spec").classList.toggle("hidden", !isAdmin);
+  document.querySelectorAll(".admin-col").forEach(el => el.classList.toggle("hidden", !isAdmin));
+
+  const now = new Date();
+  document.getElementById("dash-month").value = now.toISOString().slice(0, 7);
+  document.getElementById("ent-date").value = now.toISOString().slice(0, 10);
+
+  await loadSpecs();
+  await loadDashboard();
+  if (isAdmin) loadUsers();
+}
+
+function switchTab(tab) {
+  ["dashboard", "entry", "specs", "users"].forEach(t => {
+    document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab);
+    const btn = document.getElementById(`nav-${t}`);
+    if (btn) btn.className = t === tab ? "nav-btn px-3 py-1.5 rounded-lg font-medium bg-blue-50 text-blue-700" : "nav-btn px-3 py-1.5 rounded-lg font-medium text-slate-600 hover:bg-slate-100";
+  });
+  if (tab === "specs") { loadSpecs(); loadAuditLogs(); }
+  if (tab === "dashboard") loadDashboard();
+}
+
+async function loadSpecs() {
+  const data = await api("/api/specs");
+  allSpecs = data.specs;
+
+  const models = [...new Set(allSpecs.map(s => s.model))];
+  const modelSel = document.getElementById("dash-model");
+  const curModel = modelSel.value || models[0] || "SO1C34";
+  modelSel.innerHTML = models.map(m => `<option value="${m}">${m}</option>`).join("");
+  modelSel.value = curModel;
+
+  const procSel = document.getElementById("dash-process");
+  const curProc = procSel.value;
+  procSel.innerHTML = allSpecs.map(s => `<option value="${s.item}|||${s.process}">[${s.item_group}] ${s.process}</option>`).join("");
+  if (curProc && allSpecs.some(s => `${s.item}|||${s.process}` === curProc)) procSel.value = curProc;
+
+  const entProcSel = document.getElementById("ent-process");
+  entProcSel.innerHTML = allSpecs.map(s => `<option value="${s.item}|||${s.process}">[${s.item_group}] ${s.process}</option>`).join("");
+  syncEntryItem();
+
+  // Render Specs Table
+  const isAdmin = currentUser?.role === "admin";
+  document.getElementById("specs-tbody").innerHTML = allSpecs.map(s => `
+    <tr class="hover:bg-slate-50">
+      <td class="p-2.5 font-medium">${s.item_group}</td>
+      <td class="p-2.5">${s.model}</td>
+      <td class="p-2.5">${s.item}</td>
+      <td class="p-2.5 font-semibold text-slate-900">${s.process}</td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-slate-100">${s.spec_type}</span></td>
+      <td class="p-2.5">${s.usl ?? "-"}</td>
+      <td class="p-2.5">${s.cl ?? "-"}</td>
+      <td class="p-2.5 font-semibold">${s.lsl}</td>
+      <td class="p-2.5">${s.unit}</td>
+      ${isAdmin ? `<td class="p-2.5 space-x-2">
+        <button onclick='editSpec(${JSON.stringify(s)})' class="text-blue-600 hover:underline">Sửa</button>
+        <button onclick="deleteSpec(${s.id}, '${s.process}')" class="text-red-600 hover:underline">Xóa</button>
+      </td>` : ""}
+    </tr>
+  `).join("");
+}
+
+function syncEntryItem() {
+  const val = document.getElementById("ent-process").value;
+  const [item, proc] = val.split("|||");
+  const sp = allSpecs.find(s => s.item === item && s.process === proc);
+  if (sp) document.getElementById("ent-item").value = sp.item;
+}
+
+async function loadDashboard() {
+  const month = document.getElementById("dash-month").value;
+  const model = document.getElementById("dash-model").value;
+  const procVal = document.getElementById("dash-process").value;
+  if (!month || !model || !procVal) return;
+  const [item, process] = procVal.split("|||");
+
+  const data = await api(`/api/dashboard/stats?month=${month}&model=${encodeURIComponent(model)}&item=${encodeURIComponent(item)}&process=${encodeURIComponent(process)}`);
+  const sp = data.spec;
+  const m = data.stats.monthly;
+
+  document.getElementById("kpi-spec").textContent = sp.spec_text || `LSL ${sp.lsl}`;
+  document.getElementById("kpi-min").textContent = m.min ?? "-";
+  document.getElementById("kpi-max").textContent = m.max ?? "-";
+  document.getElementById("kpi-mean").textContent = m.mean ?? "-";
+  document.getElementById("kpi-cpk").textContent = m.cpk ?? "-";
+  document.getElementById("kpi-ng").textContent = data.proc_ng_count;
+  document.getElementById("chart-unit-lbl").textContent = `Đơn vị: ${sp.unit}`;
+
+  const banner = document.getElementById("global-ng-banner");
+  if (data.month_ng_total > 0) {
+    banner.classList.remove("hidden");
+    document.getElementById("global-ng-text").textContent = `CẢNH BÁO: Có ${data.month_ng_total} lần đo NG (vượt Spec) trong tháng ${month}!`;
+  } else {
+    banner.classList.add("hidden");
+  }
+
+  renderTrendChart(data.stats.daily, data.days_in_month, sp);
+  loadMeasurementsTable();
+}
+
+function renderTrendChart(daily, daysCount, sp) {
+  const labels = Array.from({ length: daysCount }, (_, i) => `${i + 1}`);
+  const mins = labels.map(d => daily[d]?.min ?? null);
+  const maxs = labels.map(d => daily[d]?.max ?? null);
+  const means = labels.map(d => daily[d]?.mean ?? null);
+
+  const datasets = [
+    { label: "Min (D)", data: mins, borderColor: "#2563eb", tension: 0.2, spanGaps: true },
+    { label: "Max (D)", data: maxs, borderColor: "#ea580c", tension: 0.2, spanGaps: true },
+    { label: "X (D)", data: means, borderColor: "#16a34a", tension: 0.2, spanGaps: true },
+    { label: "LSL", data: labels.map(() => sp.lsl), borderColor: "#dc2626", borderDash: [5, 5], pointRadius: 0 }
+  ];
+  if (sp.spec_type === "2-sided" && sp.usl !== null) {
+    datasets.push({ label: "USL", data: labels.map(() => sp.usl), borderColor: "#dc2626", borderDash: [5, 5], pointRadius: 0 });
+  }
+
+  if (trendChartInstance) trendChartInstance.destroy();
+  trendChartInstance = new Chart(document.getElementById("trendChart"), {
+    type: "line",
+    data: { labels, datasets },
+    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false } }
+  });
+}
+
+async function loadMeasurementsTable() {
+  const month = document.getElementById("dash-month").value;
+  const procVal = document.getElementById("dash-process").value;
+  const [item, process] = (procVal || "").split("|||");
+  const ngOnly = document.getElementById("filter-ng-only").checked;
+  let url = `/api/measurements?month=${month}`;
+  if (!ngOnly && process) url += `&item=${encodeURIComponent(item)}&process=${encodeURIComponent(process)}`;
+  if (ngOnly) url += `&status=NG`;
+
+  const data = await api(url);
+  document.getElementById("meas-tbody").innerHTML = data.measurements.map(r => `
+    <tr class="${r.status === 'NG' ? 'bg-red-50/70' : 'hover:bg-slate-50'}">
+      <td class="p-2.5">${r.measure_date}</td>
+      <td class="p-2.5 font-medium">${r.process}</td>
+      <td class="p-2.5">${r.shift}</td>
+      <td class="p-2.5">${r.line}</td>
+      <td class="p-2.5">${r.time_slot}</td>
+      <td class="p-2.5">${r.machine || '-'} / ${r.needle || '-'}</td>
+      <td class="p-2.5 font-mono">${r.spl_1 ?? ''}</td>
+      <td class="p-2.5 font-mono">${r.spl_2 ?? ''}</td>
+      <td class="p-2.5 font-mono">${r.spl_3 ?? ''}</td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded-full font-bold ${r.status === 'NG' ? 'bg-red-600 text-white' : 'bg-emerald-100 text-emerald-700'}">${r.status}</span></td>
+      <td class="p-2.5 text-red-700">${r.ng_details || ''}</td>
+      <td class="p-2.5"><button onclick="deleteMeas(${r.id})" class="text-slate-400 hover:text-red-600">Xóa</button></td>
+    </tr>
+  `).join("");
+}
+
+function filterOnlyNG() {
+  document.getElementById("filter-ng-only").checked = true;
+  loadMeasurementsTable();
+}
+
+async function deleteMeas(id) {
+  if (!confirm("Xóa dòng dữ liệu đo này?")) return;
+  await api(`/api/measurements/${id}`, { method: "DELETE" });
+  loadDashboard();
+}
+
+function exportExcel(itemGroup) {
+  const month = document.getElementById("dash-month").value;
+  const model = document.getElementById("dash-model").value;
+  window.location.href = `/api/export?month=${month}&item_group=${encodeURIComponent(itemGroup)}&model=${encodeURIComponent(model)}`;
+}
+
+// Import & Entry
+async function previewImport() {
+  const fileInput = document.getElementById("import-file-input");
+  if (!fileInput.files.length) return alert("Vui lòng chọn file .xlsx để import.");
+  const fd = new FormData();
+  fd.append("file", fileInput.files[0]);
+  const res = await fetch("/api/import/preview", { method: "POST", body: fd });
+  const data = await res.json();
+
+  previewRowsCache = data.rows || [];
+  document.getElementById("import-preview-box").classList.remove("hidden");
+  document.getElementById("import-summary-lbl").textContent = `Hợp lệ: ${previewRowsCache.length} dòng | Cảnh báo NG: ${data.ng_count} dòng | Lỗi định dạng: ${(data.errors || []).length}`;
+
+  const errBox = document.getElementById("import-errors-box");
+  if (data.errors && data.errors.length) {
+    errBox.classList.remove("hidden");
+    errBox.innerHTML = data.errors.map(e => `<div>• ${e}</div>`).join("");
+  } else {
+    errBox.classList.add("hidden");
+  }
+
+  document.getElementById("import-preview-tbody").innerHTML = previewRowsCache.map(r => `
+    <tr class="${r.status === 'NG' ? 'bg-red-50' : ''}">
+      <td class="p-2">${r.row_num}</td><td class="p-2">${r.measure_date}</td><td class="p-2">${r.process}</td>
+      <td class="p-2">${r.line} / ${r.machine || '-'}</td>
+      <td class="p-2 font-mono">${r.spl_1 ?? ''}</td><td class="p-2 font-mono">${r.spl_2 ?? ''}</td><td class="p-2 font-mono">${r.spl_3 ?? ''}</td>
+      <td class="p-2"><span class="px-2 py-0.5 rounded font-bold ${r.status === 'NG' ? 'bg-red-600 text-white' : 'bg-emerald-100 text-emerald-700'}">${r.status}</span></td>
+      <td class="p-2 text-red-700">${r.ng_details || ''}</td>
+    </tr>
+  `).join("");
+}
+
+async function confirmImport() {
+  if (!previewRowsCache.length) return alert("Không có dòng hợp lệ để lưu.");
+  const res = await api("/api/import/confirm", { method: "POST", body: JSON.stringify({ rows: previewRowsCache }) });
+  alert(`Đã lưu ${res.inserted} dòng dữ liệu (${res.ng_count} điểm NG).`);
+  document.getElementById("import-preview-box").classList.add("hidden");
+  previewRowsCache = [];
+  loadDashboard();
+}
+
+async function submitSingleEntry(e) {
+  e.preventDefault();
+  const payload = {
+    measure_date: document.getElementById("ent-date").value,
+    model: document.getElementById("ent-model").value,
+    item: document.getElementById("ent-item").value,
+    process: (document.getElementById("ent-process").value || "").split("|||")[1] || "",
+    shift: document.getElementById("ent-shift").value,
+    line: document.getElementById("ent-line").value,
+    time_slot: document.getElementById("ent-time").value,
+    machine: document.getElementById("ent-mc").value,
+    needle: document.getElementById("ent-nd").value,
+    spl_1: parseFloat(document.getElementById("ent-s1").value),
+    spl_2: parseFloat(document.getElementById("ent-s2").value),
+    spl_3: parseFloat(document.getElementById("ent-s3").value),
+  };
+  try {
+    const res = await api("/api/measurements", { method: "POST", body: JSON.stringify(payload) });
+    const msg = document.getElementById("entry-result-msg");
+    msg.classList.remove("hidden");
+    if (res.status === "NG") {
+      msg.className = "p-2.5 rounded-lg text-xs font-semibold bg-red-100 text-red-800 border border-red-300";
+      msg.textContent = `CẢNH BÁO NG: ${res.ng_details}`;
+    } else {
+      msg.className = "p-2.5 rounded-lg text-xs font-semibold bg-emerald-100 text-emerald-800";
+      msg.textContent = "Đã lưu thành công — Phán định: OK";
+    }
+    loadDashboard();
+  } catch (err) { alert(err.message); }
+}
+
+// Spec Modal & Audit Log
+function openSpecModal() {
+  document.getElementById("sp-id").value = "";
+  document.getElementById("sp-reason").value = "";
+  document.getElementById("spec-modal").classList.remove("hidden");
+}
+function editSpec(s) {
+  document.getElementById("sp-id").value = s.id;
+  document.getElementById("sp-model").value = s.model;
+  document.getElementById("sp-group").value = s.item_group;
+  document.getElementById("sp-item").value = s.item;
+  document.getElementById("sp-process").value = s.process;
+  document.getElementById("sp-type").value = s.spec_type;
+  document.getElementById("sp-text").value = s.spec_text || "";
+  document.getElementById("sp-usl").value = s.usl ?? "";
+  document.getElementById("sp-cl").value = s.cl ?? "";
+  document.getElementById("sp-lsl").value = s.lsl;
+  document.getElementById("sp-unit").value = s.unit;
+  document.getElementById("sp-mm").value = s.measure_machine;
+  document.getElementById("sp-lines").value = s.lines_csv;
+  document.getElementById("sp-mcs").value = s.machines_csv;
+  document.getElementById("sp-nds").value = s.needles_csv;
+  document.getElementById("sp-reason").value = "";
+  document.getElementById("spec-modal").classList.remove("hidden");
+}
+function closeSpecModal() { document.getElementById("spec-modal").classList.add("hidden"); }
+
+async function saveSpec(e) {
+  e.preventDefault();
+  const id = document.getElementById("sp-id").value;
+  const payload = {
+    model: document.getElementById("sp-model").value,
+    item_group: document.getElementById("sp-group").value,
+    item: document.getElementById("sp-item").value,
+    process: document.getElementById("sp-process").value,
+    spec_type: document.getElementById("sp-type").value,
+    spec_text: document.getElementById("sp-text").value,
+    usl: document.getElementById("sp-usl").value ? parseFloat(document.getElementById("sp-usl").value) : null,
+    cl: document.getElementById("sp-cl").value ? parseFloat(document.getElementById("sp-cl").value) : null,
+    lsl: parseFloat(document.getElementById("sp-lsl").value),
+    unit: document.getElementById("sp-unit").value,
+    measure_machine: document.getElementById("sp-mm").value,
+    lines_csv: document.getElementById("sp-lines").value,
+    machines_csv: document.getElementById("sp-mcs").value,
+    needles_csv: document.getElementById("sp-nds").value,
+    reason: document.getElementById("sp-reason").value,
+  };
+  try {
+    await api(id ? `/api/specs/${id}` : "/api/specs", { method: id ? "PUT" : "POST", body: JSON.stringify(payload) });
+    closeSpecModal();
+    await loadSpecs();
+    await loadAuditLogs();
+  } catch (err) { alert(err.message); }
+}
+
+async function deleteSpec(id, name) {
+  const reason = prompt(`Nhập lý do xóa công đoạn "${name}":`);
+  if (reason === null) return;
+  await api(`/api/specs/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" });
+  await loadSpecs();
+  await loadAuditLogs();
+}
+
+async function loadAuditLogs() {
+  const data = await api("/api/audit-logs");
+  document.getElementById("audit-tbody").innerHTML = data.logs.map(l => `
+    <tr>
+      <td class="p-2.5 whitespace-nowrap">${l.changed_at.replace('T', ' ')}</td>
+      <td class="p-2.5">${l.user_name} (${l.user_email})</td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded font-semibold bg-slate-100">${l.action}</span></td>
+      <td class="p-2.5 font-medium">${l.target_name}</td>
+      <td class="p-2.5 text-slate-500">${l.old_value || '-'}</td>
+      <td class="p-2.5 text-blue-700">${l.new_value || '-'}</td>
+      <td class="p-2.5">${l.reason || ''}</td>
+    </tr>
+  `).join("");
+}
+
+// Users (Admin)
+async function loadUsers() {
+  const data = await api("/api/users");
+  document.getElementById("users-tbody").innerHTML = data.users.map(u => `
+    <tr>
+      <td class="p-2.5">${u.id}</td>
+      <td class="p-2.5 font-medium">${u.full_name}</td>
+      <td class="p-2.5">${u.email}</td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">${u.role}</span></td>
+      <td class="p-2.5">${u.is_active ? '<span class="text-emerald-600 font-semibold">Hoạt động</span>' : '<span class="text-red-600">Đã khóa</span>'}</td>
+      <td class="p-2.5 space-x-2">
+        <button onclick='editUser(${JSON.stringify(u)})' class="text-blue-600 hover:underline">Sửa</button>
+        <button onclick="deleteUser(${u.id}, '${u.email}')" class="text-red-600 hover:underline">Xóa</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+function openUserModal() {
+  document.getElementById("u-id").value = "";
+  document.getElementById("u-email").disabled = false;
+  document.getElementById("u-email").value = "";
+  document.getElementById("u-name").value = "";
+  document.getElementById("u-pass").value = "";
+  document.getElementById("user-modal").classList.remove("hidden");
+}
+function editUser(u) {
+  document.getElementById("u-id").value = u.id;
+  document.getElementById("u-email").value = u.email;
+  document.getElementById("u-email").disabled = true;
+  document.getElementById("u-name").value = u.full_name;
+  document.getElementById("u-role").value = u.role;
+  document.getElementById("u-active").value = String(u.is_active);
+  document.getElementById("u-pass").value = "";
+  document.getElementById("user-modal").classList.remove("hidden");
+}
+function closeUserModal() { document.getElementById("user-modal").classList.add("hidden"); }
+
+async function saveUser(e) {
+  e.preventDefault();
+  const id = document.getElementById("u-id").value;
+  try {
+    if (id) {
+      await api(`/api/users/${id}`, { method: "PUT", body: JSON.stringify({
+        full_name: document.getElementById("u-name").value,
+        role: document.getElementById("u-role").value,
+        is_active: parseInt(document.getElementById("u-active").value),
+        password: document.getElementById("u-pass").value || null,
+      })});
+    } else {
+      await api("/api/users", { method: "POST", body: JSON.stringify({
+        email: document.getElementById("u-email").value,
+        full_name: document.getElementById("u-name").value,
+        role: document.getElementById("u-role").value,
+        password: document.getElementById("u-pass").value,
+      })});
+    }
+    closeUserModal();
+    loadUsers();
+  } catch (err) { alert(err.message); }
+}
+
+async function deleteUser(id, email) {
+  if (!confirm(`Xóa tài khoản ${email}?`)) return;
+  try {
+    await api(`/api/users/${id}`, { method: "DELETE" });
+    loadUsers();
+  } catch (err) { alert(err.message); }
+}
+
+checkSession();
+</script>
+</body>
+</html>
