@@ -438,6 +438,39 @@ def list_measurements(
     return {"measurements": [dict(r) for r in rows]}
 
 
+@app.put("/api/measurements/{mid}")
+def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_user)):
+    conn = get_conn()
+    old = conn.execute("SELECT * FROM measurements WHERE id = ?", (mid,)).fetchone()
+    if not old:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy dữ liệu đo.")
+    sp = conn.execute(
+        "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
+        (req.model, req.item, req.process),
+    ).fetchone()
+    if not sp:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho Model/Item/Công đoạn đã chọn.")
+    status, ng_details = evaluate_ok_ng([req.spl_1, req.spl_2, req.spl_3], sp["spec_type"], sp["usl"], sp["lsl"])
+    conn.execute(
+        """
+        UPDATE measurements
+        SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
+            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, status=?, ng_details=?
+        WHERE id=?
+        """,
+        (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
+         req.machine, req.needle, req.spl_1, req.spl_2, req.spl_3, status, ng_details, mid),
+    )
+    old_val = f"{old['measure_date']} | {old['item']} | {old['process']} | SPL=[{old['spl_1']},{old['spl_2']},{old['spl_3']}] -> {old['status']}"
+    new_val = f"{req.measure_date} | {req.item} | {req.process} | SPL=[{req.spl_1},{req.spl_2},{req.spl_3}] -> {status}"
+    log_audit(conn, user, "UPDATE", "MEASUREMENT", f"ID#{mid} {req.process}", old_val, new_val, "Chỉnh sửa dữ liệu đo")
+    conn.commit()
+    conn.close()
+    return {"ok": True, "status": status, "ng_details": ng_details}
+
+
 @app.delete("/api/measurements/{mid}")
 def delete_measurement(mid: int, user=Depends(get_current_user)):
     conn = get_conn()

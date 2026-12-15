@@ -161,7 +161,7 @@
                   <th class="p-2.5">Ngày</th><th class="p-2.5">Công đoạn</th><th class="p-2.5">Shift</th>
                   <th class="p-2.5">Line</th><th class="p-2.5">Time</th><th class="p-2.5">MC / Needle</th>
                   <th class="p-2.5">SPL #1</th><th class="p-2.5">SPL #2</th><th class="p-2.5">SPL #3</th>
-                  <th class="p-2.5">Phán định</th><th class="p-2.5">Chi tiết</th><th class="p-2.5">Xóa</th>
+                  <th class="p-2.5">Phán định</th><th class="p-2.5">Chi tiết</th><th class="p-2.5">Hành động</th>
                 </tr>
               </thead>
               <tbody id="meas-tbody" class="divide-y divide-slate-100"></tbody>
@@ -325,6 +325,32 @@
     </div>
   </div>
 
+  <!-- MEASUREMENT EDIT MODAL -->
+  <div id="meas-modal" class="hidden fixed inset-0 bg-black/40 z-30 flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl max-w-lg w-full p-6 space-y-4">
+      <h3 class="font-bold text-slate-800">Chỉnh sửa dữ liệu đo & Phán định lại</h3>
+      <form onsubmit="saveMeasEdit(event)" class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+        <input type="hidden" id="em-id" />
+        <div><label>Ngày *</label><input id="em-date" type="date" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Model *</label><input id="em-model" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Công đoạn *</label><select id="em-process" onchange="syncEditMeasItem()" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg"></select></div>
+        <div><label>Item (tự động)</label><input id="em-item" readonly class="w-full mt-1 px-2.5 py-1.5 border rounded-lg bg-slate-50" /></div>
+        <div><label>Shift</label><select id="em-shift" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg"><option>Day</option><option>Night</option></select></div>
+        <div><label>Line *</label><input id="em-line" required class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Time</label><select id="em-time" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg"><option>Time 1</option><option>Time 2</option></select></div>
+        <div><label>Machine</label><input id="em-mc" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>Needle</label><input id="em-nd" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>SPL #1</label><input id="em-s1" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>SPL #2</label><input id="em-s2" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div><label>SPL #3</label><input id="em-s3" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-lg" /></div>
+        <div class="col-span-2 sm:col-span-3 flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeMeasModal()" class="px-4 py-2 bg-slate-100 rounded-lg font-medium">Hủy</button>
+          <button type="submit" class="px-4 py-2 bg-blue-600 text-white rounded-lg font-semibold">Lưu & Phán định lại</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- USER MODAL -->
   <div id="user-modal" class="hidden fixed inset-0 bg-black/40 z-30 flex items-center justify-center p-4">
     <div class="bg-white rounded-xl max-w-md w-full p-6 space-y-4">
@@ -348,6 +374,7 @@
 let currentUser = null;
 let allSpecs = [];
 let previewRowsCache = [];
+let measCache = [];
 let trendChartInstance = null;
 
 async function api(url, opts = {}) {
@@ -544,10 +571,14 @@ async function loadMeasurementsTable() {
   if (ngOnly) url += `&status=NG`;
 
   const data = await api(url);
-  document.getElementById("meas-tbody").innerHTML = data.measurements.map(r => `
+  measCache = data.measurements || [];
+  document.getElementById("meas-tbody").innerHTML = measCache.map(r => `
     <tr class="${r.status === 'NG' ? 'bg-red-50/70' : 'hover:bg-slate-50'}">
       <td class="p-2.5">${r.measure_date}</td>
-      <td class="p-2.5 font-medium">${r.process}</td>
+      <td class="p-2.5">
+        <div class="font-medium text-slate-800">${r.process}</div>
+        <div class="text-[10px] text-slate-500">${r.item}</div>
+      </td>
       <td class="p-2.5">${r.shift}</td>
       <td class="p-2.5">${r.line}</td>
       <td class="p-2.5">${r.time_slot}</td>
@@ -557,9 +588,69 @@ async function loadMeasurementsTable() {
       <td class="p-2.5 font-mono">${r.spl_3 ?? ''}</td>
       <td class="p-2.5"><span class="px-2 py-0.5 rounded-full font-bold ${r.status === 'NG' ? 'bg-red-600 text-white' : 'bg-emerald-100 text-emerald-700'}">${r.status}</span></td>
       <td class="p-2.5 text-red-700">${r.ng_details || ''}</td>
-      <td class="p-2.5"><button onclick="deleteMeas(${r.id})" class="text-slate-400 hover:text-red-600">Xóa</button></td>
+      <td class="p-2.5 space-x-2 whitespace-nowrap">
+        <button onclick="openEditMeas(${r.id})" class="text-blue-600 hover:underline font-medium">Sửa</button>
+        <button onclick="deleteMeas(${r.id})" class="text-slate-400 hover:text-red-600">Xóa</button>
+      </td>
     </tr>
   `).join("");
+}
+
+function openEditMeas(id) {
+  const r = measCache.find(x => x.id === id);
+  if (!r) return;
+  const sel = document.getElementById("em-process");
+  sel.innerHTML = allSpecs.map(s => `<option value="${s.item}|||${s.process}">[${s.item_group}] ${s.process}</option>`).join("");
+  document.getElementById("em-id").value = r.id;
+  document.getElementById("em-date").value = r.measure_date;
+  document.getElementById("em-model").value = r.model;
+  sel.value = `${r.item}|||${r.process}`;
+  syncEditMeasItem();
+  document.getElementById("em-shift").value = r.shift;
+  document.getElementById("em-line").value = r.line;
+  document.getElementById("em-time").value = r.time_slot;
+  document.getElementById("em-mc").value = r.machine || "";
+  document.getElementById("em-nd").value = r.needle || "";
+  document.getElementById("em-s1").value = r.spl_1 ?? "";
+  document.getElementById("em-s2").value = r.spl_2 ?? "";
+  document.getElementById("em-s3").value = r.spl_3 ?? "";
+  document.getElementById("meas-modal").classList.remove("hidden");
+}
+
+function syncEditMeasItem() {
+  const [item] = (document.getElementById("em-process").value || "").split("|||");
+  document.getElementById("em-item").value = item || "";
+}
+
+function closeMeasModal() {
+  document.getElementById("meas-modal").classList.add("hidden");
+}
+
+async function saveMeasEdit(e) {
+  e.preventDefault();
+  const id = document.getElementById("em-id").value;
+  const [item, process] = document.getElementById("em-process").value.split("|||");
+  const parseNum = v => v === "" ? null : parseFloat(v);
+  const payload = {
+    measure_date: document.getElementById("em-date").value,
+    model: document.getElementById("em-model").value.trim(),
+    item,
+    process,
+    shift: document.getElementById("em-shift").value,
+    line: document.getElementById("em-line").value.trim(),
+    time_slot: document.getElementById("em-time").value,
+    machine: document.getElementById("em-mc").value.trim(),
+    needle: document.getElementById("em-nd").value.trim(),
+    spl_1: parseNum(document.getElementById("em-s1").value),
+    spl_2: parseNum(document.getElementById("em-s2").value),
+    spl_3: parseNum(document.getElementById("em-s3").value),
+  };
+  try {
+    const res = await api(`/api/measurements/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+    closeMeasModal();
+    loadDashboard();
+    if (res.status === "NG") alert("Đã cập nhật! Kết quả phán định mới: NG — " + res.ng_details);
+  } catch (err) { alert(err.message); }
 }
 
 function filterOnlyNG() {
