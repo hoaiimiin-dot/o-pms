@@ -134,3 +134,199 @@ def compute_daily_and_monthly_stats(
         },
         "daily": daily,
     }
+
+
+def compute_histogram(
+    vals: List[float],
+    bins: int = 12,
+) -> Dict[str, Any]:
+    """Compute frequency histogram bins for a list of sample measurements."""
+    if not vals:
+        return {"labels": [], "counts": [], "edges": [], "mean": None, "stdev": None}
+    vmin, vmax = min(vals), max(vals)
+    mean = round(sum(vals) / len(vals), 4)
+    sd = calc_sample_stdev(vals)
+    if vmax - vmin < 1e-9:
+        return {"labels": [f"{vmin:.3f}"], "counts": [len(vals)], "edges": [vmin, vmax], "mean": mean, "stdev": round(sd, 4) if sd else 0.0}
+    step = (vmax - vmin) / bins
+    counts = [0] * bins
+    for v in vals:
+        idx = int((v - vmin) / step)
+        if idx >= bins:
+            idx = bins - 1
+        counts[idx] += 1
+    edges = [round(vmin + i * step, 4) for i in range(bins + 1)]
+    labels = [f"{(edges[i] + edges[i + 1]) / 2:.3f}" for i in range(bins)]
+    return {"labels": labels, "counts": counts, "edges": edges, "mean": mean, "stdev": round(sd, 4) if sd else None}
+
+
+def _detect_trend_run(daily_means: List[float], cl: Optional[float]) -> Tuple[bool, bool]:
+    """Return (has_trend_6, has_shift_7_same_side_cl)."""
+    has_trend = False
+    if len(daily_means) >= 6:
+        inc, dec = 1, 1
+        for i in range(1, len(daily_means)):
+            if daily_means[i] > daily_means[i - 1]:
+                inc += 1
+                dec = 1
+            elif daily_means[i] < daily_means[i - 1]:
+                dec += 1
+                inc = 1
+            else:
+                inc = dec = 1
+            if inc >= 6 or dec >= 6:
+                has_trend = True
+                break
+    has_shift = False
+    if cl is not None and len(daily_means) >= 7:
+        above, below = 0, 0
+        for m in daily_means:
+            if m > cl:
+                above += 1
+                below = 0
+            elif m < cl:
+                below += 1
+                above = 0
+            else:
+                above = below = 0
+            if above >= 7 or below >= 7:
+                has_shift = True
+                break
+    return has_trend, has_shift
+
+
+def generate_spc_insights(
+    process_comparison: List[Dict[str, Any]],
+    selected_rows: List[Dict[str, Any]],
+    selected_spec: Optional[Dict[str, Any]],
+    lang: str = "vi",
+) -> List[Dict[str, str]]:
+    """Generate automated SPC / PQC expert insights in VI, EN, or KO."""
+    insights: List[Dict[str, str]] = []
+    lang = lang if lang in ("vi", "en", "ko") else "vi"
+
+    def msg(vi_t: str, en_t: str, ko_t: str) -> str:
+        return vi_t if lang == "vi" else (en_t if lang == "en" else ko_t)
+
+    # 1. Cpk capability checks across processes
+    weak_procs = [p for p in process_comparison if p["cpk"] is not None and p["cpk"] < 1.33]
+    watch_procs = [p for p in process_comparison if p["cpk"] is not None and 1.33 <= p["cpk"] < 1.67]
+    for p in weak_procs[:3]:
+        insights.append({
+            "level": "danger",
+            "text": msg(
+                f"Công đoạn {p['process']} ({p['item']}) có Cpk = {p['cpk']} (< 1.33): Năng lực quy trình chưa đạt chuẩn, cần kiểm tra thiết bị và thông số ngay.",
+                f"Process {p['process']} ({p['item']}) has Cpk = {p['cpk']} (< 1.33): Process capability is below target; immediate equipment/parameter review required.",
+                f"공정 {p['process']} ({p['item']}) Cpk = {p['cpk']} (< 1.33): 공정능력이 기준 미달입니다. 설비 및 공정 조건 점검이 필요합니다.",
+            ),
+        })
+    if not weak_procs and watch_procs:
+        names = ", ".join(f"{p['process']} ({p['cpk']})" for p in watch_procs[:3])
+        insights.append({
+            "level": "warning",
+            "text": msg(
+                f"Các công đoạn có Cpk ở mức theo dõi (1.33–1.67): {names}. Nên duy trì kiểm soát chặt theo UCL/LCL.",
+                f"Processes on watch (Cpk 1.33–1.67): {names}. Maintain tight UCL/LCL monitoring.",
+                f"관찰 필요 공정 (Cpk 1.33–1.67): {names}. UCL/LCL 기준의 집중 관리가 필요합니다.",
+            ),
+        })
+
+    # 2. Detailed analysis on selected process (off-center, trend/run rule, worst Line/MC)
+    if selected_spec and selected_rows:
+        vals = [float(r[k]) for r in selected_rows for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+        if vals:
+            mean = sum(vals) / len(vals)
+            usl, lsl = selected_spec.get("usl"), selected_spec.get("lsl")
+            cl = selected_spec.get("cl")
+            if selected_spec["spec_type"] == "2-sided" and usl is not None and lsl is not None:
+                center = cl if cl is not None else (usl + lsl) / 2.0
+                half_tol = (usl - lsl) / 2.0
+                if half_tol > 0:
+                    offset_pct = ((mean - center) / half_tol) * 100.0
+                    if abs(offset_pct) >= 25.0:
+                        side = "USL" if offset_pct > 0 else "LSL"
+                        insights.append({
+                            "level": "warning",
+                            "text": msg(
+                                f"{selected_spec['process']} ({selected_spec['item']}): Giá trị trung bình X̄ = {mean:.4f} đang lệch {abs(offset_pct):.1f}% về phía {side}. Cần hiệu chỉnh tâm quy trình.",
+                                f"{selected_spec['process']} ({selected_spec['item']}): Process mean X̄ = {mean:.4f} is shifted {abs(offset_pct):.1f}% toward {side}. Centering adjustment recommended.",
+                                f"{selected_spec['process']} ({selected_spec['item']}): 평균값 X̄ = {mean:.4f}가 {side} 방향으로 {abs(offset_pct):.1f}% 치우쳐 있습니다. 중심 조정이 필요합니다.",
+                            ),
+                        })
+
+        # Daily trend / shift rule
+        by_day: Dict[str, List[float]] = {}
+        for r in selected_rows:
+            for k in ("spl_1", "spl_2", "spl_3"):
+                if r.get(k) is not None:
+                    by_day.setdefault(r["measure_date"], []).append(float(r[k]))
+        daily_means = [sum(by_day[d]) / len(by_day[d]) for d in sorted(by_day.keys())]
+        has_trend, has_shift = _detect_trend_run(daily_means, selected_spec.get("cl"))
+        if has_trend:
+            insights.append({
+                "level": "warning",
+                "text": msg(
+                    f"Quy tắc SPC Run/Trend: {selected_spec['process']} xuất hiện chuỗi ≥ 6 ngày tăng/giảm liên tục — dấu hiệu trôi thông số hoặc mài mòn kim/đầu bơm.",
+                    f"SPC Trend Rule: {selected_spec['process']} shows ≥ 6 consecutive increasing/decreasing days — possible parameter drift or nozzle wear.",
+                    f"SPC 추세 규칙: {selected_spec['process']}에서 6일 이상 연속 상승/하강 추세가 감지되었습니다. 조건 변동 또는 노즐 마모를 점검하세요.",
+                ),
+            })
+        if has_shift:
+            insights.append({
+                "level": "warning",
+                "text": msg(
+                    f"Quy tắc SPC Shift: {selected_spec['process']} có ≥ 7 ngày liên tiếp nằm cùng một phía so với đường tâm CL.",
+                    f"SPC Shift Rule: {selected_spec['process']} has ≥ 7 consecutive days on one side of CL.",
+                    f"SPC 시프트 규칙: {selected_spec['process']}에서 7일 이상 연속으로 중심선(CL) 한쪽에만 분포하고 있습니다.",
+                ),
+            })
+
+        # Worst Line / Machine variation
+        by_lm: Dict[str, List[float]] = {}
+        bad_lm: Dict[str, int] = {}
+        for r in selected_rows:
+            lm = f"{r['line']}" + (f" / {r['machine']}" if r.get("machine") else "")
+            if r["status"] in ("NG", "WARNING"):
+                bad_lm[lm] = bad_lm.get(lm, 0) + 1
+            for k in ("spl_1", "spl_2", "spl_3"):
+                if r.get(k) is not None:
+                    by_lm.setdefault(lm, []).append(float(r[k]))
+
+        if bad_lm:
+            worst_lm, cnt = max(bad_lm.items(), key=lambda x: x[1])
+            insights.append({
+                "level": "danger",
+                "text": msg(
+                    f"Điểm nóng thiết bị: {worst_lm} có nhiều điểm NG/Cảnh báo nhất ({cnt} lần) tại {selected_spec['process']}.",
+                    f"Equipment Hotspot: {worst_lm} recorded the highest NG/Warning count ({cnt}) in {selected_spec['process']}.",
+                    f"설비 집중 관리: {selected_spec['process']}에서 {worst_lm}의 NG/경고 발생이 가장 많습니다 ({cnt}건).",
+                ),
+            })
+        elif by_lm:
+            stdevs = []
+            for lm, lvals in by_lm.items():
+                sd = calc_sample_stdev(lvals)
+                if sd is not None:
+                    stdevs.append((lm, sd))
+            if stdevs:
+                worst_lm, max_sd = max(stdevs, key=lambda x: x[1])
+                insights.append({
+                    "level": "info",
+                    "text": msg(
+                        f"Biến động cao nhất trong {selected_spec['process']}: {worst_lm} (σ = {max_sd:.4f}), nhưng vẫn nằm trong giới hạn kiểm soát.",
+                        f"Highest variation in {selected_spec['process']}: {worst_lm} (σ = {max_sd:.4f}), still within control limits.",
+                        f"{selected_spec['process']} 내 최대 산포: {worst_lm} (σ = {max_sd:.4f})이나 관리 한계 내에 있습니다.",
+                    ),
+                })
+
+    if not insights:
+        insights.append({
+            "level": "ok",
+            "text": msg(
+                "Quy trình ổn định: Tất cả công đoạn đều đạt Cpk tốt, không phát hiện dấu hiệu lệch tâm hay xu hướng bất thường theo quy tắc SPC.",
+                "Process stable: All processes show healthy Cpk with no off-center shift or SPC trend rule violations.",
+                "공정 안정: 모든 공정의 Cpk가 양호하며 SPC 이상 추세나 치우침이 감지되지 않았습니다.",
+            ),
+        })
+
+    return insights

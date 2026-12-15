@@ -495,7 +495,7 @@ def export_monitoring_excel(
             s.graphicalProperties.line.solidFill = col_hex
             s.graphicalProperties.line.width = 10000  # Thin line (~0.8pt)
             s.marker.symbol = "circle"
-            s.marker.size = 7
+            s.marker.size = 8
             s.marker.graphicalProperties.solidFill = col_hex
             s.marker.graphicalProperties.line.solidFill = col_hex
 

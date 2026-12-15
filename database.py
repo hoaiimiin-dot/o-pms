@@ -203,6 +203,9 @@ def init_db():
         after_ng_details TEXT DEFAULT '',
         action_note TEXT DEFAULT '',
         is_improved INTEGER NOT NULL DEFAULT 0,
+        system_scope TEXT NOT NULL DEFAULT 'internal',
+        source_id INTEGER,
+        is_manual_edited INTEGER NOT NULL DEFAULT 0,
         created_by TEXT NOT NULL,
         created_at TEXT NOT NULL
     )
@@ -218,6 +221,9 @@ def init_db():
     _ensure_column(conn, "measurements", "after_ng_details", "TEXT DEFAULT ''")
     _ensure_column(conn, "measurements", "action_note", "TEXT DEFAULT ''")
     _ensure_column(conn, "measurements", "is_improved", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "measurements", "system_scope", "TEXT NOT NULL DEFAULT 'internal'")
+    _ensure_column(conn, "measurements", "source_id", "INTEGER")
+    _ensure_column(conn, "measurements", "is_manual_edited", "INTEGER NOT NULL DEFAULT 0")
 
     # Seed default users if empty
     if _scalar(conn.execute("SELECT COUNT(*) FROM users").fetchone()) == 0:

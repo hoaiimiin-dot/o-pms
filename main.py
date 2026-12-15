@@ -9,14 +9,15 @@ from pydantic import BaseModel
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from database import get_conn, init_db, hash_password, verify_password
-from spc_engine import evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr
+from spc_engine import evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr, compute_histogram, generate_spc_insights
 from excel_io import generate_import_template_bytes, parse_import_excel, export_monitoring_excel
 
 SECRET_KEY = os.environ.get("PQC_SECRET_KEY", "pqc-monitoring-dev-secret-change-in-prod")
 SERIALIZER = URLSafeTimedSerializer(SECRET_KEY)
 COOKIE_NAME = "pqc_session"
 
-app = FastAPI(title="O-PMS — PQC Monitoring System")
+app = FastAPI(title="O-PMS — Optrontec Vina PQC Monitoring System")
+app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
 init_db()
 
 
@@ -124,6 +125,13 @@ class AfterMeasurementReq(BaseModel):
 
 class ImportConfirmReq(BaseModel):
     rows: List[MeasurementReq]
+
+
+class TransferReq(BaseModel):
+    month: str
+    model: str = "SO1C34"
+    item: Optional[str] = None
+    process: Optional[str] = None
 
 
 # ---------- UI Route ----------
@@ -363,7 +371,8 @@ async def preview_import(file: UploadFile = File(...), user=Depends(get_current_
 
 
 @app.post("/api/import/confirm")
-def confirm_import(req: ImportConfirmReq, user=Depends(get_current_user)):
+def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=Depends(get_current_user)):
+    scope = "customer" if scope == "customer" else "internal"
     conn = get_conn()
     specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs").fetchall()]
     spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
@@ -384,11 +393,11 @@ def confirm_import(req: ImportConfirmReq, user=Depends(get_current_user)):
         conn.execute(
             """
             INSERT INTO measurements
-            (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, system_scope, is_manual_edited, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot,
-             row.machine, row.needle, row.spl_1, row.spl_2, row.spl_3, status, ng_details, user["email"], now),
+             row.machine, row.needle, row.spl_1, row.spl_2, row.spl_3, status, ng_details, scope, 1 if scope == "customer" else 0, user["email"], now),
         )
         inserted += 1
 
@@ -398,7 +407,8 @@ def confirm_import(req: ImportConfirmReq, user=Depends(get_current_user)):
 
 
 @app.post("/api/measurements")
-def add_single_measurement(req: MeasurementReq, user=Depends(get_current_user)):
+def add_single_measurement(req: MeasurementReq, scope: str = Query("internal"), user=Depends(get_current_user)):
+    scope = "customer" if scope == "customer" else "internal"
     conn = get_conn()
     sp = conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
@@ -415,11 +425,11 @@ def add_single_measurement(req: MeasurementReq, user=Depends(get_current_user)):
     conn.execute(
         """
         INSERT INTO measurements
-        (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, created_by, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, system_scope, is_manual_edited, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, req.spl_1, req.spl_2, req.spl_3, status, ng_details, user["email"], now),
+         req.machine, req.needle, req.spl_1, req.spl_2, req.spl_3, status, ng_details, scope, 1 if scope == "customer" else 0, user["email"], now),
     )
     conn.commit()
     conn.close()
@@ -428,6 +438,7 @@ def add_single_measurement(req: MeasurementReq, user=Depends(get_current_user)):
 
 @app.get("/api/measurements")
 def list_measurements(
+    scope: str = Query("internal"),
     month: Optional[str] = Query(None),
     model: Optional[str] = Query(None),
     item: Optional[str] = Query(None),
@@ -439,9 +450,10 @@ def list_measurements(
     needle: Optional[str] = Query(None),
     user=Depends(get_current_user),
 ):
+    scope = "customer" if scope == "customer" else "internal"
     conn = get_conn()
-    q = "SELECT * FROM measurements WHERE 1=1"
-    params = []
+    q = "SELECT * FROM measurements WHERE system_scope = ?"
+    params = [scope]
     if month:
         q += " AND substr(measure_date, 1, 7) = ?"
         params.append(month)
@@ -493,22 +505,26 @@ def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_u
         [req.spl_1, req.spl_2, req.spl_3],
         sp["spec_type"], sp["usl"], sp["lsl"], sp["ucl"], sp["lcl"]
     )
+    is_cust = old["system_scope"] == "customer"
     conn.execute(
         """
         UPDATE measurements
         SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
-            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, status=?, ng_details=?
+            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, status=?, ng_details=?, is_manual_edited=?
         WHERE id=?
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, req.spl_1, req.spl_2, req.spl_3, status, ng_details, mid),
+         req.machine, req.needle, req.spl_1, req.spl_2, req.spl_3, status, ng_details,
+         1 if is_cust else old.get("is_manual_edited", 0), mid),
     )
     old_val = f"{old['measure_date']} | {old['item']} | {old['process']} | SPL=[{old['spl_1']},{old['spl_2']},{old['spl_3']}] -> {old['status']}"
     new_val = f"{req.measure_date} | {req.item} | {req.process} | SPL=[{req.spl_1},{req.spl_2},{req.spl_3}] -> {status}"
-    log_audit(conn, user, "UPDATE", "MEASUREMENT", f"ID#{mid} {req.process}", old_val, new_val, "Chỉnh sửa dữ liệu đo")
+    act_type = "CUSTOMER_EDIT" if is_cust else "MEASUREMENT"
+    reason_txt = "Sửa tay bên Customer (Đã khóa bảo vệ Transfer)" if is_cust else "Chỉnh sửa dữ liệu đo"
+    log_audit(conn, user, "UPDATE", act_type, f"ID#{mid} {req.process}", old_val, new_val, reason_txt)
     conn.commit()
     conn.close()
-    return {"ok": True, "status": status, "ng_details": ng_details}
+    return {"ok": True, "status": status, "ng_details": ng_details, "is_manual_edited": 1 if is_cust else 0}
 
 
 @app.put("/api/measurements/{mid}/after")
@@ -557,15 +573,108 @@ def delete_measurement(mid: int, user=Depends(get_current_user)):
     return {"ok": True}
 
 
+# ---------- Transfer Internal (After OK) -> Customer ----------
+@app.post("/api/transfer")
+def transfer_to_customer(req: TransferReq, user=Depends(get_current_user)):
+    """
+    Transfer only OK records (using After values for improved NG rows) from Internal -> Customer.
+    Never overwrites Customer records that have is_manual_edited = 1.
+    """
+    conn = get_conn()
+    q = "SELECT * FROM measurements WHERE system_scope = 'internal' AND substr(measure_date, 1, 7) = ? AND model = ?"
+    params: List[Any] = [req.month, req.model]
+    if req.item:
+        q += " AND item = ?"
+        params.append(req.item)
+    if req.process:
+        q += " AND process = ?"
+        params.append(req.process)
+    internal_rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+
+    existing_cust = {
+        r["source_id"]: dict(r)
+        for r in conn.execute(
+            "SELECT id, source_id, is_manual_edited FROM measurements WHERE system_scope = 'customer' AND source_id IS NOT NULL"
+        ).fetchall()
+    }
+
+    now = datetime.now().isoformat(timespec="seconds")
+    inserted = 0
+    updated = 0
+    skipped_protected = 0
+    skipped_ng = 0
+
+    for r in internal_rows:
+        # Determine effective values (After if improved, else Before)
+        if r["status"] == "OK":
+            s1, s2, s3 = r["spl_1"], r["spl_2"], r["spl_3"]
+        elif r["status"] == "NG" and r.get("is_improved") == 1 and r.get("after_status") == "OK":
+            s1, s2, s3 = r["after_spl_1"], r["after_spl_2"], r["after_spl_3"]
+        else:
+            skipped_ng += 1
+            continue
+
+        cust = existing_cust.get(r["id"])
+        if cust:
+            if cust.get("is_manual_edited") == 1:
+                skipped_protected += 1
+                continue
+            conn.execute(
+                """
+                UPDATE measurements
+                SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
+                    machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, status='OK', ng_details=''
+                WHERE id=?
+                """,
+                (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
+                 r["machine"], r["needle"], s1, s2, s3, cust["id"]),
+            )
+            updated += 1
+        else:
+            conn.execute(
+                """
+                INSERT INTO measurements
+                (measure_date, model, item, process, shift, line, time_slot, machine, needle,
+                 spl_1, spl_2, spl_3, status, ng_details, system_scope, source_id, is_manual_edited, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK', '', 'customer', ?, 0, ?, ?)
+                """,
+                (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
+                 r["machine"], r["needle"], s1, s2, s3, r["id"], user["email"], now),
+            )
+            inserted += 1
+
+    log_audit(
+        conn, user, "TRANSFER", "CUSTOMER_SYNC",
+        f"{req.model} | {req.month}" + (f" | {req.process}" if req.process else ""),
+        "",
+        f"inserted={inserted}, updated={updated}, protected={skipped_protected}, skipped_ng={skipped_ng}",
+        "Đồng bộ dữ liệu OK (After) từ Internal sang Customer",
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "inserted": inserted,
+        "updated": updated,
+        "skipped_protected": skipped_protected,
+        "skipped_ng": skipped_ng,
+    }
+
+
 # ---------- Tab 1: Overview Dashboard ----------
 @app.get("/api/overview")
 def overview_dashboard(
+    scope: str = Query("internal"),
     item_group: str = Query("ALL"),
     model: str = Query("SO1C34"),
     period: str = Query("month"),  # 'day' | 'week' | 'month'
     ref_date: str = Query(...),    # 'YYYY-MM-DD' or 'YYYY-MM'
+    focus_item: Optional[str] = Query(None),
+    focus_process: Optional[str] = Query(None),
+    lang: str = Query("vi"),
     user=Depends(get_current_user),
 ):
+    scope = "customer" if scope == "customer" else "internal"
     conn = get_conn()
     if item_group and item_group != "ALL":
         specs = [dict(r) for r in conn.execute(
@@ -594,8 +703,8 @@ def overview_dashboard(
         start_date, end_date = f"{ym}-01", f"{ym}-{last_day:02d}"
 
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM measurements WHERE model=? AND measure_date >= ? AND measure_date <= ?",
-        (model, start_date, end_date),
+        "SELECT * FROM measurements WHERE system_scope=? AND model=? AND measure_date >= ? AND measure_date <= ?",
+        (scope, model, start_date, end_date),
     ).fetchall()]
     conn.close()
 
@@ -616,6 +725,7 @@ def overview_dashboard(
 
     process_comparison = []
     alerts = []
+    cpk_list = []
     for s in specs:
         key = (s["item"], s["process"])
         p_rows = by_proc.get(key, [])
@@ -625,6 +735,8 @@ def overview_dashboard(
         p_ok = sum(1 for r in p_rows if r["status"] == "OK")
         p_vals = [float(r[k]) for r in p_rows for k in ("spl_1", "spl_2", "spl_3") if r[k] is not None]
         p_cpk = calc_cpk_imr(p_vals, s["spec_type"], s["usl"], s["lsl"]) if len(p_vals) >= 2 else None
+        if p_cpk is not None:
+            cpk_list.append(p_cpk)
         p_ok_rate = round((p_ok / p_total) * 100, 2) if p_total else None
         p_ng_rate = round((p_ng / p_total) * 100, 2) if p_total else 0.0
 
@@ -635,6 +747,7 @@ def overview_dashboard(
             "total": p_total,
             "ng_count": p_ng,
             "warning_count": p_warn,
+            "bad_count": p_ng + p_warn,
             "ok_rate": p_ok_rate,
             "ng_rate": p_ng_rate,
             "cpk": p_cpk,
@@ -654,6 +767,61 @@ def overview_dashboard(
                 "latest_date": sample_bad[0]["measure_date"] if sample_bad else "",
             })
 
+    avg_cpk = round(sum(cpk_list) / len(cpk_list), 2) if cpk_list else None
+
+    # Pareto Chart data (processes with NG + Warning > 0, sorted descending)
+    bad_procs = sorted([p for p in process_comparison if p["bad_count"] > 0], key=lambda x: x["bad_count"], reverse=True)
+    total_bad = sum(p["bad_count"] for p in bad_procs)
+    pareto = []
+    cum = 0
+    for p in bad_procs:
+        cum += p["bad_count"]
+        pareto.append({
+            "label": f"{p['process']} ({'Bond' if p['item']=='Bond Weight' else p['item']})",
+            "count": p["bad_count"],
+            "ng_count": p["ng_count"],
+            "warning_count": p["warning_count"],
+            "cum_pct": round((cum / total_bad) * 100, 1) if total_bad else 0.0,
+        })
+
+    # Selected process for Histogram + Line x Shift + Insights
+    sel_spec = spec_map.get((focus_item, focus_process)) if (focus_item and focus_process) else (specs[0] if specs else None)
+    sel_rows = by_proc.get((sel_spec["item"], sel_spec["process"]), []) if sel_spec else []
+    sel_vals = [float(r[k]) for r in sel_rows for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+    histogram = compute_histogram(sel_vals, bins=12)
+    if sel_spec:
+        histogram["spec"] = {
+            "process": sel_spec["process"],
+            "item": sel_spec["item"],
+            "unit": sel_spec["unit"],
+            "usl": sel_spec["usl"],
+            "ucl": sel_spec.get("ucl"),
+            "cl": sel_spec.get("cl"),
+            "lcl": sel_spec.get("lcl"),
+            "lsl": sel_spec["lsl"],
+        }
+
+    # Line x Shift Performance for selected process
+    lines_order = sorted({r["line"] for r in sel_rows if r.get("line")})
+    day_means, night_means, line_ok_rates = [], [], []
+    for ln in lines_order:
+        ln_rows = [r for r in sel_rows if r["line"] == ln]
+        d_vals = [float(r[k]) for r in ln_rows if r["shift"] == "Day" for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+        n_vals = [float(r[k]) for r in ln_rows if r["shift"] == "Night" for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+        day_means.append(round(sum(d_vals) / len(d_vals), 4) if d_vals else None)
+        night_means.append(round(sum(n_vals) / len(n_vals), 4) if n_vals else None)
+        ln_ok = sum(1 for r in ln_rows if r["status"] == "OK")
+        line_ok_rates.append(round((ln_ok / len(ln_rows)) * 100, 1) if ln_rows else None)
+
+    line_shift = {
+        "labels": lines_order,
+        "day_means": day_means,
+        "night_means": night_means,
+        "ok_rates": line_ok_rates,
+    }
+
+    insights = generate_spc_insights(process_comparison, sel_rows, sel_spec, lang=lang)
+
     return {
         "window": {"start_date": start_date, "end_date": end_date},
         "kpi": {
@@ -663,15 +831,21 @@ def overview_dashboard(
             "ng_count": ng_count,
             "improved_count": improved_count,
             "ok_rate": ok_rate,
+            "avg_cpk": avg_cpk,
         },
         "alerts": alerts,
         "process_comparison": process_comparison,
+        "pareto": pareto,
+        "histogram": histogram,
+        "line_shift": line_shift,
+        "insights": insights,
     }
 
 
 # ---------- Tab 2: Monitoring Daily / SPC Stats ----------
 @app.get("/api/dashboard/stats")
 def dashboard_stats(
+    scope: str = Query("internal"),
     month: str = Query(...),
     model: str = Query("SO1C34"),
     item: str = Query(...),
@@ -683,6 +857,7 @@ def dashboard_stats(
     mode: str = Query("before"),  # 'before' | 'after'
     user=Depends(get_current_user),
 ):
+    scope = "customer" if scope == "customer" else "internal"
     conn = get_conn()
     sp = conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
@@ -694,16 +869,16 @@ def dashboard_stats(
     sp = dict(sp)
 
     all_proc_rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM measurements WHERE substr(measure_date, 1, 7)=? AND model=? AND item=? AND process=?",
-        (month, model, sp["item"], process),
+        "SELECT * FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=? AND item=? AND process=?",
+        (scope, month, model, sp["item"], process),
     ).fetchall()]
     ng_total = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM measurements WHERE substr(measure_date, 1, 7)=? AND status='NG'",
-        (month,),
+        "SELECT COUNT(*) AS cnt FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND status='NG'",
+        (scope, month),
     ).fetchone()["cnt"]
     warn_total = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM measurements WHERE substr(measure_date, 1, 7)=? AND status='WARNING'",
-        (month,),
+        "SELECT COUNT(*) AS cnt FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND status='WARNING'",
+        (scope, month),
     ).fetchone()["cnt"]
     conn.close()
 
@@ -764,12 +939,14 @@ def dashboard_stats(
 # ---------- Export Monitoring Excel with Native Chart ----------
 @app.get("/api/export")
 def export_excel(
+    scope: str = Query("internal"),
     month: str = Query(...),
     item_group: str = Query(...),
     model: str = Query("SO1C34"),
     mode: str = Query("before"),
     user=Depends(get_current_user),
 ):
+    scope = "customer" if scope == "customer" else "internal"
     conn = get_conn()
     specs = [dict(r) for r in conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item_group=? ORDER BY id",
@@ -780,8 +957,8 @@ def export_excel(
         raise HTTPException(status_code=404, detail="Không có công đoạn nào cho nhóm này.")
     spec_keys = {(s["item"], s["process"]) for s in specs}
     all_meas = [dict(r) for r in conn.execute(
-        "SELECT * FROM measurements WHERE substr(measure_date, 1, 7)=? AND model=?",
-        (month, model),
+        "SELECT * FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=?",
+        (scope, month, model),
     ).fetchall()]
     conn.close()
 
@@ -797,7 +974,7 @@ def export_excel(
 
     xlsx_bytes = export_monitoring_excel(month, item_group, specs, meas)
     safe_group = item_group.replace(" ", "_")
-    filename = f"PQC_{model}_Monitoring_{safe_group}_{month}_{mode}.xlsx"
+    filename = f"PQC_{scope.upper()}_{model}_Monitoring_{safe_group}_{month}_{mode}.xlsx"
     return StreamingResponse(
         iter([xlsx_bytes]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
