@@ -1,20 +1,18 @@
-# PQC Monitoring System (Bond Auto & Push Test)
+# O-PMS — PQC Monitoring System (Bond Auto & Push Test)
 
-Hệ thống quản lý dữ liệu PQC theo tháng, hỗ trợ nhập liệu qua Excel đơn giản, phán định OK/NG tự động, tính Cpk (I-MR), quản lý Spec có Audit Log, quản lý người dùng và xuất file Excel chuẩn kèm biểu đồ `LineChart`.
-
-## Tài khoản mặc định
-- **Admin:** `admin@pqc.local` / `Admin@123`
-- **Operator (PQC):** `pqc@pqc.local` / `Pqc@123`
+Hệ thống quản lý dữ liệu PQC theo ngày/tuần/tháng, hỗ trợ import/export Excel chuẩn kèm biểu đồ `LineChart`, phán định 3 mức **OK / Warning (UCL-LCL) / NG (USL-LSL)**, quản lý Spec có Audit Log, và luồng **Before / After** xử lý NG.
 
 ## 1. Chạy trên máy (Local)
 ```bash
 pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
-Mở trình duyệt tại `http://localhost:8000`.
+Mở trình duyệt tại `http://localhost:8000`. Khi không có biến môi trường `DATABASE_URL`, hệ thống tự động dùng SQLite cục bộ (`pqc_monitoring.db`).
 
-## 2. Deploy miễn phí ra link web (Render.com hoặc Replit)
-- **Cách A (Render Free):** Upload thư mục này lên GitHub -> vào [Render.com](https://render.com) -> **New +** -> **Blueprint** (hoặc **Web Service**) -> chọn repo -> Render tự đọc `render.yaml` và cấp link `https://pqc-monitoring-app.onrender.com`.
-- **Cách B (Replit Free):** Tạo Python Repl -> Upload các file vào -> Bấm **Run** / **Deploy** để nhận link `.replit.app`.
-
-> **Lưu ý:** Khi deploy miễn phí trên Render Free, SQLite local có thể reset khi server ngủ. Để lưu dữ liệu vĩnh viễn trên Render, bạn có thể gắn thêm 1 Persistent Disk hoặc đổi chuỗi kết nối sang PostgreSQL miễn phí (Supabase/Neon).
+## 2. Lưu trữ dữ liệu vĩnh viễn trên Render Free (PostgreSQL miễn phí)
+Mặc định trên gói Render Free, ổ đĩa cục bộ (`pqc_monitoring.db`) sẽ bị reset khi server ngủ hoặc re-deploy. Để **lưu dữ liệu vĩnh viễn**:
+1. Tạo 1 database PostgreSQL miễn phí trên **[Neon.tech](https://neon.tech)** hoặc **[Supabase.com](https://supabase.com)** và copy chuỗi kết nối **`DATABASE_URL`** (dạng `postgresql://user:password@host/dbname?sslmode=require`).
+2. Vào **Render Dashboard → chọn service `o-pms` → Environment → Add Environment Variable**:
+   - **Key:** `DATABASE_URL`
+   - **Value:** dán chuỗi `postgresql://...` vừa copy.
+3. Bấm **Save Changes** — Render sẽ tự khởi động lại, tự tạo bảng và nạp sẵn bộ dữ liệu mẫu ban đầu vào PostgreSQL. Từ đó trở đi mọi dữ liệu nhập mới, Spec, Audit Log và kết quả Before/After sẽ được lưu vĩnh viễn.

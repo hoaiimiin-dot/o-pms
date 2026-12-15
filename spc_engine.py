@@ -7,12 +7,15 @@ def evaluate_ok_ng(
     spec_type: str,
     usl: Optional[float],
     lsl: float,
+    ucl: Optional[float] = None,
+    lcl: Optional[float] = None,
 ) -> Tuple[str, str]:
     """
-    Evaluate sample values against Spec.
-    Returns (status: 'OK'|'NG', details: str)
+    Evaluate sample values against Spec (USL/LSL) and Control Limits (UCL/LCL).
+    Returns (status: 'OK'|'WARNING'|'NG', details: str)
     """
     ng_items = []
+    warn_items = []
     for idx, val in enumerate(values, start=1):
         if val is None:
             continue
@@ -20,8 +23,16 @@ def evaluate_ok_ng(
             ng_items.append(f"SPL#{idx}={val} < LSL({lsl})")
         elif spec_type == "2-sided" and usl is not None and val > usl:
             ng_items.append(f"SPL#{idx}={val} > USL({usl})")
+        elif lcl is not None and val < lcl:
+            warn_items.append(f"SPL#{idx}={val} < LCL({lcl})")
+        elif spec_type == "2-sided" and ucl is not None and val > ucl:
+            warn_items.append(f"SPL#{idx}={val} > UCL({ucl})")
+
     if ng_items:
-        return "NG", "; ".join(ng_items)
+        all_msg = ng_items + warn_items
+        return "NG", "; ".join(all_msg)
+    if warn_items:
+        return "WARNING", "; ".join(warn_items)
     return "OK", ""
 
 

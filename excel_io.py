@@ -22,6 +22,8 @@ META_LABEL_FILL = PatternFill("solid", fgColor="EDEDED")
 STAT_LABEL_FILL = PatternFill("solid", fgColor="F2F2F2")
 NG_FILL = PatternFill("solid", fgColor="FFC7CE")
 NG_FONT = Font(color="9C0006", bold=True, size=10)
+WARN_FILL = PatternFill("solid", fgColor="FFEB9C")
+WARN_FONT = Font(color="9C6500", bold=True, size=10)
 HEADER_FONT = Font(color="FFFFFF", bold=True, size=10)
 BOLD_FONT = Font(bold=True, size=10)
 NORMAL_FONT = Font(size=10)
@@ -56,7 +58,7 @@ def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
 
     # Second sheet: Reference Master Specs so operators know exact names
     ws_ref = wb.create_sheet("Master_Specs_Ref")
-    ref_headers = ["Model", "Item_Group", "Item", "Process", "Spec_Type", "USL", "CL", "LSL", "Unit", "Lines", "Machines", "Needles"]
+    ref_headers = ["Model", "Item_Group", "Item", "Process", "Spec_Type", "USL", "CL", "LSL", "UCL", "LCL", "Unit", "Lines", "Machines", "Needles"]
     ws_ref.append(ref_headers)
     for col_idx in range(1, len(ref_headers) + 1):
         c = ws_ref.cell(1, col_idx)
@@ -69,7 +71,10 @@ def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
             sp["model"], sp["item_group"], sp["item"], sp["process"], sp["spec_type"],
             sp["usl"] if sp["usl"] is not None else "-",
             sp["cl"] if sp["cl"] is not None else "",
-            sp["lsl"], sp["unit"], sp["lines_csv"], sp["machines_csv"], sp["needles_csv"]
+            sp["lsl"],
+            sp.get("ucl") if sp.get("ucl") is not None else "-",
+            sp.get("lcl") if sp.get("lcl") is not None else "-",
+            sp["unit"], sp["lines_csv"], sp["machines_csv"], sp["needles_csv"]
         ])
 
     buf = io.BytesIO()
@@ -148,7 +153,9 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
             errors.append(f"Dòng {r}: Cả 3 mẫu SPL đều trống.")
             continue
 
-        status, ng_details = evaluate_ok_ng(spl_vals, spec["spec_type"], spec["usl"], spec["lsl"])
+        status, ng_details = evaluate_ok_ng(
+            spl_vals, spec["spec_type"], spec["usl"], spec["lsl"], spec.get("ucl"), spec.get("lcl")
+        )
         if status == "NG":
             ng_count += 1
 
@@ -192,10 +199,10 @@ def export_monitoring_excel(
     # Remove default sheet after creating process sheets
     default_ws = wb.active
 
-    # Index measurements by process -> combo_key -> day -> [spl1, spl2, spl3]
-    by_proc: Dict[str, List[Dict[str, Any]]] = {}
+    # Index measurements by (item, process) to prevent cross-item collisions (e.g., Shield Can Bond vs Push)
+    by_proc: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for m in measurements:
-        by_proc.setdefault(m["process"], []).append(m)
+        by_proc.setdefault((m["item"], m["process"]), []).append(m)
 
     for sp in specs:
         proc_name = sp["process"]
@@ -216,10 +223,11 @@ def export_monitoring_excel(
             ("Item", sp["item"]),
             ("Spec", sp["spec_text"] or (f">= {sp['lsl']}" if sp["spec_type"] == "1-sided" else f"{sp['lsl']} ~ {sp['usl']}")),
             ("USL", sp["usl"] if (sp["spec_type"] == "2-sided" and sp["usl"] is not None) else "-"),
+            ("UCL", sp.get("ucl") if (sp["spec_type"] == "2-sided" and sp.get("ucl") is not None) else "-"),
             ("CL", sp["cl"] if (sp["spec_type"] == "2-sided" and sp["cl"] is not None) else "-"),
+            ("LCL", sp.get("lcl") if sp.get("lcl") is not None else "-"),
             ("LSL", sp["lsl"]),
-            ("Đơn vị", sp["unit"]),
-            ("Machine", sp["measure_machine"]),
+            ("Đơn vị / TB", f"{sp['unit']} ({sp['measure_machine']})"),
         ]
         for idx, (lbl, val) in enumerate(meta_rows, start=2):
             c_lbl = ws.cell(idx, 2, lbl)
@@ -246,7 +254,7 @@ def export_monitoring_excel(
 
         # 2. Build Matrix Rows (starting at row 19)
         # Determine combinations from Master Spec OR actual measurements
-        proc_meas = by_proc.get(proc_name, [])
+        proc_meas = by_proc.get((sp["item"], proc_name), [])
         shifts = ["Day", "Night"]
         lines = [x.strip() for x in sp["lines_csv"].split(",") if x.strip()] or ["Line 1"]
         times = ["Time 1", "Time 2"] if sp["item_group"] == "Bond Auto" else ["Time 1"]
@@ -327,11 +335,18 @@ def export_monitoring_excel(
                         val = vals[spl_idx - 1]
                         cell.value = val
                         cell.number_format = "0.000" if sp["item_group"] == "Bond Auto" else "0.00"
-                        # Highlight NG
+                        # Highlight NG (Red) and Warning (Yellow)
                         is_ng = (val < sp["lsl"]) or (sp["spec_type"] == "2-sided" and sp["usl"] is not None and val > sp["usl"])
+                        is_warn = (not is_ng) and (
+                            (sp.get("lcl") is not None and val < sp["lcl"]) or
+                            (sp["spec_type"] == "2-sided" and sp.get("ucl") is not None and val > sp["ucl"])
+                        )
                         if is_ng:
                             cell.fill = NG_FILL
                             cell.font = NG_FONT
+                        elif is_warn:
+                            cell.fill = WARN_FILL
+                            cell.font = WARN_FONT
                 curr_row += 1
             combo_row_ranges.append((key, start_r, curr_row - 1))
 
@@ -429,26 +444,68 @@ def export_monitoring_excel(
                 c_avg.alignment = Alignment(horizontal="center")
             sum_row += 1
 
-        # 5. Embedded Native Excel LineChart (Header area H2:AL10)
+        # 5. Limit reference rows (for Chart USL/LSL red solid, UCL/LCL yellow dashed)
+        limit_rows = []
+        limit_defs = []
+        if sp["spec_type"] == "2-sided" and sp["usl"] is not None:
+            limit_defs.append(("USL", sp["usl"], "DC2626", "solid"))
+        if sp["lsl"] is not None:
+            limit_defs.append(("LSL", sp["lsl"], "DC2626", "solid"))
+        if sp["spec_type"] == "2-sided" and sp.get("ucl") is not None:
+            limit_defs.append(("UCL", sp["ucl"], "EAB308", "dash"))
+        if sp.get("lcl") is not None:
+            limit_defs.append(("LCL", sp["lcl"], "EAB308", "dash"))
+
+        limit_start_row = sum_row + 1
+        for idx_l, (l_name, l_val, l_color, l_dash) in enumerate(limit_defs):
+            lr = limit_start_row + idx_l
+            c_ln = ws.cell(lr, 7, l_name)
+            c_ln.font = BOLD_FONT
+            c_ln.border = THIN_BORDER
+            for d in range(1, days_in_month + 1):
+                c_lv = ws.cell(lr, day_start_col + d - 1, l_val)
+                c_lv.border = THIN_BORDER
+                c_lv.alignment = Alignment(horizontal="center")
+                c_lv.number_format = "0.000"
+            limit_rows.append((lr, l_color, l_dash))
+
+        # 6. Embedded Native Excel LineChart (Header area H2:AL10)
         chart = LineChart()
         chart.title = f"{sp['item'].upper()} - {sp['process']}"
         chart.style = 10
         chart.y_axis.title = sp["unit"]
         chart.x_axis.title = "Date"
-        chart.height = 4.8
+        chart.height = 5.0
         chart.width = 24.0
 
         cats = Reference(ws, min_col=day_start_col, max_col=day_end_col, min_row=18)
         for stat_r in (13, 14, 15):  # Min (D), Max (D), X (D)
             data_ref = Reference(ws, min_col=day_start_col - 1, max_col=day_end_col, min_row=stat_r)
             chart.add_data(data_ref, from_rows=True, titles_from_data=True)
+        for lr, _, _ in limit_rows:
+            l_ref = Reference(ws, min_col=day_start_col - 1, max_col=day_end_col, min_row=lr)
+            chart.add_data(l_ref, from_rows=True, titles_from_data=True)
         chart.set_categories(cats)
 
-        # Style lines cleanly
-        colors = ["4472C4", "ED7D31", "70AD47"]
-        for s_idx, s in enumerate(chart.series):
-            s.graphicalProperties.line.solidFill = colors[s_idx % len(colors)]
-            s.graphicalProperties.line.width = 20000
+        # Style Min, Max, Avg: big clear markers (size 7-8) + thin connecting line
+        meas_colors = ["2563EB", "EA580C", "059669"]
+        for s_idx in range(3):
+            s = chart.series[s_idx]
+            col_hex = meas_colors[s_idx]
+            s.graphicalProperties.line.solidFill = col_hex
+            s.graphicalProperties.line.width = 10000  # Thin line (~0.8pt)
+            s.marker.symbol = "circle"
+            s.marker.size = 7
+            s.marker.graphicalProperties.solidFill = col_hex
+            s.marker.graphicalProperties.line.solidFill = col_hex
+
+        # Style USL/LSL (Red solid) and UCL/LCL (Yellow dashed)
+        for l_idx, (_, l_color, l_dash) in enumerate(limit_rows):
+            s = chart.series[3 + l_idx]
+            s.graphicalProperties.line.solidFill = l_color
+            s.graphicalProperties.line.width = 18000
+            s.graphicalProperties.line.prstDash = l_dash
+            s.marker.symbol = "none"
 
         ws.add_chart(chart, "H2")
 

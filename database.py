@@ -3,15 +3,64 @@ import os
 import hashlib
 import secrets
 from datetime import datetime
+from spc_engine import evaluate_ok_ng
 
 DB_PATH = os.environ.get("PQC_DB_PATH", os.path.join(os.path.dirname(__file__), "pqc_monitoring.db"))
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+IS_POSTGRES = DATABASE_URL.startswith("postgres://") or DATABASE_URL.startswith("postgresql://")
 
 
-def get_conn():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+class DBConnection:
+    """Unified DB connection wrapper supporting both SQLite (local) and PostgreSQL (Render/Neon/Supabase)."""
+
+    def __init__(self):
+        self.is_pg = IS_POSTGRES
+        if self.is_pg:
+            import psycopg2
+            import psycopg2.extras
+            dsn = DATABASE_URL.replace("postgres://", "postgresql://", 1) if DATABASE_URL.startswith("postgres://") else DATABASE_URL
+            self._conn = psycopg2.connect(dsn, cursor_factory=psycopg2.extras.RealDictCursor)
+            self._conn.autocommit = False
+        else:
+            self._conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA foreign_keys = ON")
+
+    def _adapt_sql(self, sql: str) -> str:
+        if not self.is_pg:
+            return sql
+        return sql.replace("?", "%s")
+
+    def execute(self, sql: str, params=()):
+        cur = self._conn.cursor()
+        cur.execute(self._adapt_sql(sql), params)
+        return cur
+
+    def executemany(self, sql: str, seq_of_params):
+        cur = self._conn.cursor()
+        cur.executemany(self._adapt_sql(sql), seq_of_params)
+        return cur
+
+    def cursor(self):
+        return self._conn.cursor()
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
+
+
+def get_conn() -> DBConnection:
+    return DBConnection()
+
+
+def _scalar(row):
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return next(iter(row.values()))
+    return row[0]
 
 
 def hash_password(password: str, salt: str = None) -> str:
@@ -23,40 +72,88 @@ def hash_password(password: str, salt: str = None) -> str:
 
 def verify_password(password: str, stored: str) -> bool:
     try:
-        salt, hex_hash = stored.split("$", 1)
+        salt, _ = stored.split("$", 1)
         return secrets.compare_digest(hash_password(password, salt), stored)
     except Exception:
         return False
 
 
+def _ensure_column(conn: DBConnection, table: str, column: str, col_type: str):
+    if conn.is_pg:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {col_type}")
+    else:
+        existing = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+
+
+def verify_and_fix_shield_can(conn: DBConnection):
+    """
+    Integrity guard: ensure no Bond Weight measurement of Shield Can (has machine/needle
+    or values in Bond Weight range) is misclassified as Push Test, and re-evaluate status
+    against the exact (model, item, process) Master Spec.
+    """
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs").fetchall()]
+    spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
+
+    # 1. Fix any Shield Can rows that have machine/needle or Bond-range values (< 6.8) labeled as Push Test
+    bad_rows = conn.execute(
+        """
+        SELECT * FROM measurements
+        WHERE process = 'Shield Can' AND item = 'Push Test'
+          AND (
+            (machine IS NOT NULL AND machine != '')
+            OR (needle IS NOT NULL AND needle != '')
+            OR (spl_1 IS NOT NULL AND spl_1 < 6.8)
+          )
+        """
+    ).fetchall()
+
+    for r in bad_rows:
+        sp = spec_map.get((r["model"], "Bond Weight", "Shield Can"))
+        if not sp:
+            continue
+        st, det = evaluate_ok_ng(
+            [r["spl_1"], r["spl_2"], r["spl_3"]],
+            sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
+        )
+        conn.execute(
+            "UPDATE measurements SET item = 'Bond Weight', status = ?, ng_details = ? WHERE id = ?",
+            (st, det, r["id"]),
+        )
+
+
 def init_db():
     conn = get_conn()
-    cur = conn.cursor()
+    pk = "SERIAL PRIMARY KEY" if conn.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    num_type = "DOUBLE PRECISION" if conn.is_pg else "REAL"
 
-    cur.execute("""
+    conn.execute(f"""
     CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id {pk},
         email TEXT UNIQUE NOT NULL,
         full_name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'operator', -- 'admin' or 'operator'
+        role TEXT NOT NULL DEFAULT 'operator',
         is_active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
     )
     """)
 
-    cur.execute("""
+    conn.execute(f"""
     CREATE TABLE IF NOT EXISTS master_specs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id {pk},
         model TEXT NOT NULL,
-        item_group TEXT NOT NULL, -- 'Bond Auto' or 'Push Test'
-        item TEXT NOT NULL,       -- 'Bond Weight', 'Grease', 'Push Test'
+        item_group TEXT NOT NULL,
+        item TEXT NOT NULL,
         process TEXT NOT NULL,
-        spec_type TEXT NOT NULL DEFAULT '2-sided', -- '2-sided' or '1-sided'
+        spec_type TEXT NOT NULL DEFAULT '2-sided',
         spec_text TEXT,
-        usl REAL,
-        cl REAL,
-        lsl REAL NOT NULL,
+        usl {num_type},
+        cl {num_type},
+        lsl {num_type} NOT NULL,
+        ucl {num_type},
+        lcl {num_type},
         unit TEXT NOT NULL,
         measure_machine TEXT NOT NULL,
         lines_csv TEXT NOT NULL DEFAULT 'Line 1,Line 2,Line 3,Line 4,Line 5,Line 6',
@@ -67,14 +164,14 @@ def init_db():
     )
     """)
 
-    cur.execute("""
+    conn.execute(f"""
     CREATE TABLE IF NOT EXISTS audit_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id {pk},
         changed_at TEXT NOT NULL,
         user_email TEXT NOT NULL,
         user_name TEXT NOT NULL,
-        action TEXT NOT NULL,       -- 'CREATE', 'UPDATE', 'DELETE'
-        target_type TEXT NOT NULL,  -- 'SPEC', 'USER'
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
         target_name TEXT NOT NULL,
         old_value TEXT,
         new_value TEXT,
@@ -82,79 +179,96 @@ def init_db():
     )
     """)
 
-    cur.execute("""
+    conn.execute(f"""
     CREATE TABLE IF NOT EXISTS measurements (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        measure_date TEXT NOT NULL, -- 'YYYY-MM-DD'
+        id {pk},
+        measure_date TEXT NOT NULL,
         model TEXT NOT NULL,
         item TEXT NOT NULL,
         process TEXT NOT NULL,
-        shift TEXT NOT NULL,        -- 'Day' or 'Night'
+        shift TEXT NOT NULL,
         line TEXT NOT NULL,
-        time_slot TEXT NOT NULL,    -- 'Time 1' or 'Time 2'
+        time_slot TEXT NOT NULL,
         machine TEXT DEFAULT '',
         needle TEXT DEFAULT '',
-        spl_1 REAL,
-        spl_2 REAL,
-        spl_3 REAL,
-        status TEXT NOT NULL DEFAULT 'OK', -- 'OK' or 'NG'
+        spl_1 {num_type},
+        spl_2 {num_type},
+        spl_3 {num_type},
+        status TEXT NOT NULL DEFAULT 'OK',
         ng_details TEXT DEFAULT '',
+        after_spl_1 {num_type},
+        after_spl_2 {num_type},
+        after_spl_3 {num_type},
+        after_status TEXT DEFAULT '',
+        after_ng_details TEXT DEFAULT '',
+        action_note TEXT DEFAULT '',
+        is_improved INTEGER NOT NULL DEFAULT 0,
         created_by TEXT NOT NULL,
         created_at TEXT NOT NULL
     )
     """)
 
+    # Safe migrations for existing DBs
+    _ensure_column(conn, "master_specs", "ucl", num_type)
+    _ensure_column(conn, "master_specs", "lcl", num_type)
+    _ensure_column(conn, "measurements", "after_spl_1", num_type)
+    _ensure_column(conn, "measurements", "after_spl_2", num_type)
+    _ensure_column(conn, "measurements", "after_spl_3", num_type)
+    _ensure_column(conn, "measurements", "after_status", "TEXT DEFAULT ''")
+    _ensure_column(conn, "measurements", "after_ng_details", "TEXT DEFAULT ''")
+    _ensure_column(conn, "measurements", "action_note", "TEXT DEFAULT ''")
+    _ensure_column(conn, "measurements", "is_improved", "INTEGER NOT NULL DEFAULT 0")
+
     # Seed default users if empty
-    if cur.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+    if _scalar(conn.execute("SELECT COUNT(*) FROM users").fetchone()) == 0:
         now = datetime.now().isoformat(timespec="seconds")
-        cur.execute(
+        conn.execute(
             "INSERT INTO users (email, full_name, password_hash, role, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
             ("admin@pqc.local", "PQC Admin", hash_password("Admin@123"), "admin", now),
         )
-        cur.execute(
+        conn.execute(
             "INSERT INTO users (email, full_name, password_hash, role, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
             ("pqc@pqc.local", "PQC Operator", hash_password("Pqc@123"), "operator", now),
         )
 
-    # Seed default Master Specs from the 2 attached December files if empty
-    if cur.execute("SELECT COUNT(*) FROM master_specs").fetchone()[0] == 0:
+    # Seed default Master Specs if empty
+    if _scalar(conn.execute("SELECT COUNT(*) FROM master_specs").fetchone()) == 0:
         now = datetime.now().isoformat(timespec="seconds")
         seed_specs = [
-            # Bond Auto (9 processes)
-            ("SO1C34", "Bond Auto", "Bond Weight", "FPCB", "2-sided", "1.98±0.32mg", 2.3, 2.18, 1.66, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Lens Holder Magnet X,Y", "2-sided", "0.52 ± 0.1mg", 0.62, 0.52, 0.42, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Grease", "Grease OIS (AF Carrier)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
-            ("SO1C34", "Bond Auto", "Grease", "Grease OIS (Ball Guider)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Carrier Magnet AF", "2-sided", "0.62± 0.1mg", 0.72, 0.62, 0.52, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X1)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X1)", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X2)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X2)", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Grease", "Grease AF (Sub1)", "2-sided", "0.5 ± 0.05 mg", 0.55, 0.50, 0.45, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Shield Can", "2-sided", "6± 0.6mg", 6.6, 6.0, 5.4, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2,MC3", "#1,#2"),
+            # Bond Auto (9 processes) -> (model, group, item, process, type, text, usl, cl, lsl, ucl, lcl, unit, mm, lines, mcs, nds)
+            ("SO1C34", "Bond Auto", "Bond Weight", "FPCB", "2-sided", "1.98±0.32mg", 2.3, 2.18, 1.66, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Lens Holder Magnet X,Y", "2-sided", "0.52 ± 0.1mg", 0.62, 0.52, 0.42, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Grease", "Grease OIS (AF Carrier)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
+            ("SO1C34", "Bond Auto", "Grease", "Grease OIS (Ball Guider)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Carrier Magnet AF", "2-sided", "0.62± 0.1mg", 0.72, 0.62, 0.52, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X1)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X1)", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X2)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X2)", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Grease", "Grease AF (Sub1)", "2-sided", "0.5 ± 0.05 mg", 0.55, 0.50, 0.45, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Shield Can", "2-sided", "6± 0.6mg", 6.6, 6.0, 5.4, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2,MC3", "#1,#2"),
             # Push Test (6 processes)
-            ("SO1C34", "Push Test", "Push Test", "FPCB AF", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "FPCB X", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "FPCB Y", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "LH Magnet X", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "LH Magnet Y", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "Shield Can", "1-sided", "≥ 7.0 Kgf", None, None, 7.0, "Kgf = kg/7", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "FPCB AF", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "FPCB X", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "FPCB Y", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "LH Magnet X", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, None, None, "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "LH Magnet Y", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, None, None, "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "Shield Can", "1-sided", "≥ 7.0 Kgf", None, None, 7.0, None, None, "Kgf = kg/7", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
         ]
         for s in seed_specs:
-            cur.execute("""
+            conn.execute("""
                 INSERT INTO master_specs
-                (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, unit, measure_machine, lines_csv, machines_csv, needles_csv, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, unit, measure_machine, lines_csv, machines_csv, needles_csv, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (*s, now))
 
-
-    # Seed real December measurement data from attached Excel files if empty
-    if cur.execute("SELECT COUNT(*) FROM measurements").fetchone()[0] == 0:
+    # Seed real December measurement data if empty
+    if _scalar(conn.execute("SELECT COUNT(*) FROM measurements").fetchone()) == 0:
         seed_path = os.path.join(os.path.dirname(__file__), "seed_dec_data.json")
         if os.path.exists(seed_path):
             import json
             now = datetime.now().isoformat(timespec="seconds")
             with open(seed_path, "r", encoding="utf-8") as sf:
                 rows = json.load(sf)
-            cur.executemany(
+            conn.executemany(
                 """
                 INSERT INTO measurements
                 (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, created_by, created_at)
@@ -167,6 +281,9 @@ def init_db():
                     for r in rows
                 ],
             )
+
+    # Always run Shield Can integrity verification
+    verify_and_fix_shield_can(conn)
 
     conn.commit()
     conn.close()
