@@ -27,9 +27,7 @@ class DBConnection:
             self._conn.execute("PRAGMA foreign_keys = ON")
 
     def _adapt_sql(self, sql: str) -> str:
-        if not self.is_pg:
-            return sql
-        return sql.replace("?", "%s")
+        return sql.replace("?", "%s") if self.is_pg else sql
 
     def execute(self, sql: str, params=()):
         cur = self._conn.cursor()
@@ -88,15 +86,10 @@ def _ensure_column(conn: DBConnection, table: str, column: str, col_type: str):
 
 
 def verify_and_fix_shield_can(conn: DBConnection):
-    """
-    Integrity guard: ensure no Bond Weight measurement of Shield Can (has machine/needle
-    or values in Bond Weight range) is misclassified as Push Test, and re-evaluate status
-    against the exact (model, item, process) Master Spec.
-    """
+    """Ensure Shield Can Bond Weight rows are never misclassified as Push Test."""
     specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs").fetchall()]
     spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
 
-    # 1. Fix any Shield Can rows that have machine/needle or Bond-range values (< 6.8) labeled as Push Test
     bad_rows = conn.execute(
         """
         SELECT * FROM measurements
@@ -135,6 +128,8 @@ def init_db():
         full_name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'operator',
+        perm_check TEXT NOT NULL DEFAULT 'entry',
+        perm_monitoring TEXT NOT NULL DEFAULT 'view',
         is_active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
     )
@@ -154,6 +149,7 @@ def init_db():
         lsl {num_type} NOT NULL,
         ucl {num_type},
         lcl {num_type},
+        control_cycle TEXT NOT NULL DEFAULT '2 lần/ca (Time 1, Time 2)',
         unit TEXT NOT NULL,
         measure_machine TEXT NOT NULL,
         lines_csv TEXT NOT NULL DEFAULT 'Line 1,Line 2,Line 3,Line 4,Line 5,Line 6',
@@ -161,6 +157,40 @@ def init_db():
         needles_csv TEXT NOT NULL DEFAULT '#1,#2',
         updated_at TEXT NOT NULL,
         UNIQUE(model, item, process)
+    )
+    """)
+
+    conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS spec_history (
+        id {pk},
+        model TEXT NOT NULL,
+        item TEXT NOT NULL,
+        process TEXT NOT NULL,
+        spec_type TEXT NOT NULL DEFAULT '2-sided',
+        spec_text TEXT,
+        usl {num_type},
+        cl {num_type},
+        lsl {num_type} NOT NULL,
+        ucl {num_type},
+        lcl {num_type},
+        control_cycle TEXT DEFAULT '',
+        effective_date TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        changed_by TEXT NOT NULL,
+        reason TEXT DEFAULT ''
+    )
+    """)
+
+    conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS daily_work_status (
+        id {pk},
+        work_date TEXT NOT NULL,
+        scope_key TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'WORK',
+        note TEXT DEFAULT '',
+        confirmed_by TEXT NOT NULL,
+        confirmed_at TEXT NOT NULL,
+        UNIQUE(work_date, scope_key)
     )
     """)
 
@@ -212,8 +242,11 @@ def init_db():
     """)
 
     # Safe migrations for existing DBs
+    _ensure_column(conn, "users", "perm_check", "TEXT NOT NULL DEFAULT 'entry'")
+    _ensure_column(conn, "users", "perm_monitoring", "TEXT NOT NULL DEFAULT 'view'")
     _ensure_column(conn, "master_specs", "ucl", num_type)
     _ensure_column(conn, "master_specs", "lcl", num_type)
+    _ensure_column(conn, "master_specs", "control_cycle", "TEXT NOT NULL DEFAULT '2 lần/ca (Time 1, Time 2)'")
     _ensure_column(conn, "measurements", "after_spl_1", num_type)
     _ensure_column(conn, "measurements", "after_spl_2", num_type)
     _ensure_column(conn, "measurements", "after_spl_3", num_type)
@@ -225,46 +258,63 @@ def init_db():
     _ensure_column(conn, "measurements", "source_id", "INTEGER")
     _ensure_column(conn, "measurements", "is_manual_edited", "INTEGER NOT NULL DEFAULT 0")
 
+    # Migrate Grease -> Grease Weight across existing tables
+    conn.execute("UPDATE master_specs SET item = 'Grease Weight' WHERE item = 'Grease'")
+    conn.execute("UPDATE measurements SET item = 'Grease Weight' WHERE item = 'Grease'")
+    conn.execute("UPDATE spec_history SET item = 'Grease Weight' WHERE item = 'Grease'")
+
     # Seed default users if empty
     if _scalar(conn.execute("SELECT COUNT(*) FROM users").fetchone()) == 0:
         now = datetime.now().isoformat(timespec="seconds")
         conn.execute(
-            "INSERT INTO users (email, full_name, password_hash, role, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-            ("admin@pqc.local", "PQC Admin", hash_password("Admin@123"), "admin", now),
+            "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+            ("admin@pqc.local", "PQC Admin", hash_password("Admin@123"), "admin", "edit", "edit", now),
         )
         conn.execute(
-            "INSERT INTO users (email, full_name, password_hash, role, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-            ("pqc@pqc.local", "PQC Operator", hash_password("Pqc@123"), "operator", now),
+            "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+            ("pqc@pqc.local", "PQC Operator", hash_password("Pqc@123"), "operator", "entry", "view", now),
         )
+    else:
+        conn.execute("UPDATE users SET perm_check='edit', perm_monitoring='edit' WHERE role='admin'")
 
     # Seed default Master Specs if empty
     if _scalar(conn.execute("SELECT COUNT(*) FROM master_specs").fetchone()) == 0:
         now = datetime.now().isoformat(timespec="seconds")
         seed_specs = [
-            # Bond Auto (9 processes) -> (model, group, item, process, type, text, usl, cl, lsl, ucl, lcl, unit, mm, lines, mcs, nds)
-            ("SO1C34", "Bond Auto", "Bond Weight", "FPCB", "2-sided", "1.98±0.32mg", 2.3, 2.18, 1.66, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Lens Holder Magnet X,Y", "2-sided", "0.52 ± 0.1mg", 0.62, 0.52, 0.42, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Grease", "Grease OIS (AF Carrier)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
-            ("SO1C34", "Bond Auto", "Grease", "Grease OIS (Ball Guider)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Carrier Magnet AF", "2-sided", "0.62± 0.1mg", 0.72, 0.62, 0.52, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X1)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X1)", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X2)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X2)", "#1,#2"),
-            ("SO1C34", "Bond Auto", "Grease", "Grease AF (Sub1)", "2-sided", "0.5 ± 0.05 mg", 0.55, 0.50, 0.45, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
-            ("SO1C34", "Bond Auto", "Bond Weight", "Shield Can", "2-sided", "6± 0.6mg", 6.6, 6.0, 5.4, None, None, "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2,MC3", "#1,#2"),
+            # Bond Auto (9 processes)
+            ("SO1C34", "Bond Auto", "Bond Weight", "FPCB", "2-sided", "1.98±0.32mg", 2.3, 2.18, 1.66, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Lens Holder Magnet X,Y", "2-sided", "0.52 ± 0.1mg", 0.62, 0.52, 0.42, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Grease Weight", "Grease OIS (AF Carrier)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
+            ("SO1C34", "Bond Auto", "Grease Weight", "Grease OIS (Ball Guider)", "2-sided", "0.105 ± 0.021mg", 0.126, 0.105, 0.084, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Carrier Magnet AF", "2-sided", "0.62± 0.1mg", 0.72, 0.62, 0.52, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1", "#1"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X1)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X1)", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Hook (X2)", "2-sided", "0.49 ± 0.075mg", 0.565, 0.49, 0.415, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5", "MC1 (X2)", "#1,#2"),
+            ("SO1C34", "Bond Auto", "Grease Weight", "Grease AF (Sub1)", "2-sided", "0.5 ± 0.05 mg", 0.55, 0.50, 0.45, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2", "#1"),
+            ("SO1C34", "Bond Auto", "Bond Weight", "Shield Can", "2-sided", "6± 0.6mg", 6.6, 6.0, 5.4, None, None, "2 lần/ca (Time 1, Time 2)", "mg", "A&D _BM22", "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6", "MC1,MC2,MC3", "#1,#2"),
             # Push Test (6 processes)
-            ("SO1C34", "Push Test", "Push Test", "FPCB AF", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "FPCB X", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "FPCB Y", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "LH Magnet X", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, None, None, "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "LH Magnet Y", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, None, None, "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
-            ("SO1C34", "Push Test", "Push Test", "Shield Can", "1-sided", "≥ 7.0 Kgf", None, None, 7.0, None, None, "Kgf = kg/7", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "FPCB AF", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "1 lần/ca (Time 1)", "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "FPCB X", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "1 lần/ca (Time 1)", "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "FPCB Y", "1-sided", "≥ 0.5 Kgf", None, None, 0.5, None, None, "1 lần/ca (Time 1)", "Kgf = kg/0.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "LH Magnet X", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, None, None, "1 lần/ca (Time 1)", "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "LH Magnet Y", "1-sided", "≥ 1.5 Kgf", None, None, 1.5, None, None, "1 lần/ca (Time 1)", "Kgf = kg/1.5", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
+            ("SO1C34", "Push Test", "Push Test", "Shield Can", "1-sided", "≥ 7.0 Kgf", None, None, 7.0, None, None, "1 lần/ca (Time 1)", "Kgf = kg/7", "Push Test", "Line 1,Line 2,Line 3,Line 4,Line 5", "", ""),
         ]
         for s in seed_specs:
             conn.execute("""
                 INSERT INTO master_specs
-                (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, unit, measure_machine, lines_csv, machines_csv, needles_csv, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, unit, measure_machine, lines_csv, machines_csv, needles_csv, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (*s, now))
+
+    # Seed baseline spec_history if empty
+    if _scalar(conn.execute("SELECT COUNT(*) FROM spec_history").fetchone()) == 0:
+        now = datetime.now().isoformat(timespec="seconds")
+        for s in conn.execute("SELECT * FROM master_specs").fetchall():
+            conn.execute("""
+                INSERT INTO spec_history
+                (model, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, effective_date, changed_at, changed_by, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01', ?, 'system@o-pms.local', 'Initial baseline spec')
+            """, (s["model"], s["item"], s["process"], s["spec_type"], s["spec_text"], s["usl"], s["cl"], s["lsl"], s["ucl"], s["lcl"], s["control_cycle"], now))
 
     # Seed real December measurement data if empty
     if _scalar(conn.execute("SELECT COUNT(*) FROM measurements").fetchone()) == 0:
@@ -277,8 +327,8 @@ def init_db():
             conn.executemany(
                 """
                 INSERT INTO measurements
-                (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seed@o-pms.local', ?)
+                (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, system_scope, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'internal', 'seed@o-pms.local', ?)
                 """,
                 [
                     (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"],
@@ -288,8 +338,6 @@ def init_db():
                 ],
             )
 
-    # Always run Shield Can integrity verification
     verify_and_fix_shield_can(conn)
-
     conn.commit()
     conn.close()

@@ -185,6 +185,7 @@ def export_monitoring_excel(
     item_group: str,
     specs: List[Dict[str, Any]],
     measurements: List[Dict[str, Any]],
+    daily_limits_by_spec: Dict[Tuple[str, str], Dict[int, Dict[str, Any]]] = None,
 ) -> bytes:
     """
     Export full PQC Monitoring workbook (.xlsx) for a given YYYY-MM and item_group ('Bond Auto' or 'Push Test'),
@@ -335,11 +336,15 @@ def export_monitoring_excel(
                         val = vals[spl_idx - 1]
                         cell.value = val
                         cell.number_format = "0.000" if sp["item_group"] == "Bond Auto" else "0.00"
-                        # Highlight NG (Red) and Warning (Yellow)
-                        is_ng = (val < sp["lsl"]) or (sp["spec_type"] == "2-sided" and sp["usl"] is not None and val > sp["usl"])
+                        d_lim = (daily_limits_by_spec or {}).get((sp["item"], proc_name), {}).get(d, sp)
+                        d_lsl = d_lim.get("lsl", sp["lsl"])
+                        d_usl = d_lim.get("usl", sp["usl"])
+                        d_lcl = d_lim.get("lcl", sp.get("lcl"))
+                        d_ucl = d_lim.get("ucl", sp.get("ucl"))
+                        is_ng = (val < d_lsl) or (sp["spec_type"] == "2-sided" and d_usl is not None and val > d_usl)
                         is_warn = (not is_ng) and (
-                            (sp.get("lcl") is not None and val < sp["lcl"]) or
-                            (sp["spec_type"] == "2-sided" and sp.get("ucl") is not None and val > sp["ucl"])
+                            (d_lcl is not None and val < d_lcl) or
+                            (sp["spec_type"] == "2-sided" and d_ucl is not None and val > d_ucl)
                         )
                         if is_ng:
                             cell.fill = NG_FILL
@@ -444,26 +449,33 @@ def export_monitoring_excel(
                 c_avg.alignment = Alignment(horizontal="center")
             sum_row += 1
 
-        # 5. Limit reference rows (for Chart USL/LSL red solid, UCL/LCL yellow dashed)
+        # 5. Limit reference rows (per-day values so Chart step-lines match Spec effective_date)
+        proc_dlims = (daily_limits_by_spec or {}).get((sp["item"], proc_name), {})
+        has_usl = (sp["spec_type"] == "2-sided") and (sp["usl"] is not None or any(proc_dlims.get(d, {}).get("usl") is not None for d in range(1, days_in_month + 1)))
+        has_lsl = sp["lsl"] is not None
+        has_ucl = (sp["spec_type"] == "2-sided") and (sp.get("ucl") is not None or any(proc_dlims.get(d, {}).get("ucl") is not None for d in range(1, days_in_month + 1)))
+        has_lcl = sp.get("lcl") is not None or any(proc_dlims.get(d, {}).get("lcl") is not None for d in range(1, days_in_month + 1))
+
         limit_rows = []
         limit_defs = []
-        if sp["spec_type"] == "2-sided" and sp["usl"] is not None:
-            limit_defs.append(("USL", sp["usl"], "DC2626", "solid"))
-        if sp["lsl"] is not None:
-            limit_defs.append(("LSL", sp["lsl"], "DC2626", "solid"))
-        if sp["spec_type"] == "2-sided" and sp.get("ucl") is not None:
-            limit_defs.append(("UCL", sp["ucl"], "EAB308", "dash"))
-        if sp.get("lcl") is not None:
-            limit_defs.append(("LCL", sp["lcl"], "EAB308", "dash"))
+        if has_usl:
+            limit_defs.append(("USL", "usl", "DC2626", "solid"))
+        if has_lsl:
+            limit_defs.append(("LSL", "lsl", "DC2626", "solid"))
+        if has_ucl:
+            limit_defs.append(("UCL", "ucl", "EAB308", "dash"))
+        if has_lcl:
+            limit_defs.append(("LCL", "lcl", "EAB308", "dash"))
 
         limit_start_row = sum_row + 1
-        for idx_l, (l_name, l_val, l_color, l_dash) in enumerate(limit_defs):
+        for idx_l, (l_name, l_key, l_color, l_dash) in enumerate(limit_defs):
             lr = limit_start_row + idx_l
             c_ln = ws.cell(lr, 7, l_name)
             c_ln.font = BOLD_FONT
             c_ln.border = THIN_BORDER
             for d in range(1, days_in_month + 1):
-                c_lv = ws.cell(lr, day_start_col + d - 1, l_val)
+                d_val = proc_dlims.get(d, {}).get(l_key, sp.get(l_key))
+                c_lv = ws.cell(lr, day_start_col + d - 1, d_val)
                 c_lv.border = THIN_BORDER
                 c_lv.alignment = Alignment(horizontal="center")
                 c_lv.number_format = "0.000"

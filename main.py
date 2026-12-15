@@ -32,11 +32,63 @@ def get_current_user(request: Request):
         raise HTTPException(status_code=401, detail="Phiên đăng nhập hết hạn.")
 
     conn = get_conn()
-    user = conn.execute("SELECT id, email, full_name, role, is_active FROM users WHERE id = ?", (data["uid"],)).fetchone()
+    user = conn.execute(
+        "SELECT id, email, full_name, role, perm_check, perm_monitoring, is_active FROM users WHERE id = ?",
+        (data["uid"],),
+    ).fetchone()
     conn.close()
     if not user or not user["is_active"]:
         raise HTTPException(status_code=401, detail="Tài khoản không tồn tại hoặc đã bị khóa.")
-    return dict(user)
+    u = dict(user)
+    if u["role"] == "admin":
+        u["perm_check"] = "edit"
+        u["perm_monitoring"] = "edit"
+    return u
+
+
+def normalize_scope(scope: str) -> str:
+    s = (scope or "").strip().lower()
+    if s in ("customer", "data_monitoring", "monitoring"):
+        return "customer"
+    return "internal"
+
+
+def require_scope_perm(user: dict, scope: str, min_level: str):
+    """
+    Granular RBAC check:
+    - Check (internal): none < view < entry < edit
+    - Data Monitoring (customer): none < view < edit
+    """
+    if user.get("role") == "admin":
+        return
+    sc = normalize_scope(scope)
+    if sc == "internal":
+        rank = {"none": 0, "view": 1, "entry": 2, "edit": 3}
+        user_lvl = user.get("perm_check", "entry")
+    else:
+        rank = {"none": 0, "view": 1, "entry": 1, "edit": 2}
+        user_lvl = user.get("perm_monitoring", "view")
+    if rank.get(user_lvl, 0) < rank.get(min_level, 1):
+        raise HTTPException(status_code=403, detail="Bạn không có quyền thực hiện thao tác này.")
+
+
+def get_effective_spec(hist_rows: list, base_spec: dict, target_date: str) -> dict:
+    """Return latest spec version where effective_date <= target_date, or fallback to base_spec."""
+    matched = [
+        h for h in hist_rows
+        if h["model"] == base_spec["model"]
+        and h["item"] == base_spec["item"]
+        and h["process"] == base_spec["process"]
+        and h["effective_date"] <= target_date
+    ]
+    if not matched:
+        return base_spec
+    matched.sort(key=lambda x: (x["effective_date"], x["id"]), reverse=True)
+    top = dict(matched[0])
+    merged = dict(base_spec)
+    for k in ("spec_type", "spec_text", "usl", "cl", "lsl", "ucl", "lcl", "control_cycle"):
+        merged[k] = top.get(k)
+    return merged
 
 
 def require_admin(user=Depends(get_current_user)):
@@ -72,12 +124,16 @@ class UserCreateReq(BaseModel):
     full_name: str
     password: str
     role: str = "operator"
+    perm_check: str = "entry"
+    perm_monitoring: str = "view"
 
 
 class UserUpdateReq(BaseModel):
     full_name: str
     role: str
     is_active: int
+    perm_check: str = "entry"
+    perm_monitoring: str = "view"
     password: Optional[str] = None
 
 
@@ -93,6 +149,8 @@ class SpecReq(BaseModel):
     lsl: float
     ucl: Optional[float] = None
     lcl: Optional[float] = None
+    control_cycle: str = "2 lần/ca (Time 1, Time 2)"
+    effective_date: Optional[str] = None
     unit: str
     measure_machine: str
     lines_csv: str = "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6"
@@ -134,6 +192,13 @@ class TransferReq(BaseModel):
     process: Optional[str] = None
 
 
+class WorkStatusReq(BaseModel):
+    work_date: str
+    scope_key: str = "ALL"
+    status: str = "WORK"  # 'WORK' | 'OFF' | 'MAINTENANCE'
+    note: str = ""
+
+
 # ---------- UI Route ----------
 @app.get("/", response_class=HTMLResponse)
 def serve_home():
@@ -161,7 +226,7 @@ def register(req: RegisterReq, response: Response):
     conn.close()
     token = SERIALIZER.dumps({"uid": uid})
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=86400 * 7)
-    return {"ok": True, "user": {"id": uid, "email": email_clean, "full_name": req.full_name.strip(), "role": "operator"}}
+    return {"ok": True, "user": {"id": uid, "email": email_clean, "full_name": req.full_name.strip(), "role": "operator", "perm_check": "entry", "perm_monitoring": "view"}}
 
 
 @app.post("/api/auth/login")
@@ -175,7 +240,9 @@ def login(req: LoginReq, response: Response):
         raise HTTPException(status_code=403, detail="Tài khoản đã bị khóa.")
     token = SERIALIZER.dumps({"uid": user["id"]})
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=86400 * 7)
-    return {"ok": True, "user": {"id": user["id"], "email": user["email"], "full_name": user["full_name"], "role": user["role"]}}
+    p_chk = "edit" if user["role"] == "admin" else user["perm_check"]
+    p_mon = "edit" if user["role"] == "admin" else user["perm_monitoring"]
+    return {"ok": True, "user": {"id": user["id"], "email": user["email"], "full_name": user["full_name"], "role": user["role"], "perm_check": p_chk, "perm_monitoring": p_mon}}
 
 
 @app.post("/api/auth/logout")
@@ -193,7 +260,7 @@ def me(user=Depends(get_current_user)):
 @app.get("/api/users")
 def list_users(admin=Depends(require_admin)):
     conn = get_conn()
-    rows = conn.execute("SELECT id, email, full_name, role, is_active, created_at FROM users ORDER BY id").fetchall()
+    rows = conn.execute("SELECT id, email, full_name, role, perm_check, perm_monitoring, is_active, created_at FROM users ORDER BY id").fetchall()
     conn.close()
     return {"users": [dict(r) for r in rows]}
 
@@ -206,11 +273,13 @@ def create_user(req: UserCreateReq, admin=Depends(require_admin)):
         conn.close()
         raise HTTPException(status_code=400, detail="Email đã tồn tại.")
     now = datetime.now().isoformat(timespec="seconds")
+    p_chk = "edit" if req.role == "admin" else req.perm_check
+    p_mon = "edit" if req.role == "admin" else req.perm_monitoring
     conn.execute(
-        "INSERT INTO users (email, full_name, password_hash, role, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-        (email, req.full_name.strip(), hash_password(req.password), req.role, now),
+        "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+        (email, req.full_name.strip(), hash_password(req.password), req.role, p_chk, p_mon, now),
     )
-    log_audit(conn, admin, "CREATE", "USER", email, "", f"name={req.full_name}, role={req.role}", "Admin tạo tài khoản")
+    log_audit(conn, admin, "CREATE", "USER", email, "", f"name={req.full_name}, role={req.role}, check={p_chk}, mon={p_mon}", "Admin tạo tài khoản")
     conn.commit()
     conn.close()
     return {"ok": True}
@@ -223,21 +292,23 @@ def update_user(uid: int, req: UserUpdateReq, admin=Depends(require_admin)):
     if not old:
         conn.close()
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+    p_chk = "edit" if req.role == "admin" else req.perm_check
+    p_mon = "edit" if req.role == "admin" else req.perm_monitoring
     if req.password:
         conn.execute(
-            "UPDATE users SET full_name=?, role=?, is_active=?, password_hash=? WHERE id=?",
-            (req.full_name.strip(), req.role, req.is_active, hash_password(req.password), uid),
+            "UPDATE users SET full_name=?, role=?, perm_check=?, perm_monitoring=?, is_active=?, password_hash=? WHERE id=?",
+            (req.full_name.strip(), req.role, p_chk, p_mon, req.is_active, hash_password(req.password), uid),
         )
     else:
         conn.execute(
-            "UPDATE users SET full_name=?, role=?, is_active=? WHERE id=?",
-            (req.full_name.strip(), req.role, req.is_active, uid),
+            "UPDATE users SET full_name=?, role=?, perm_check=?, perm_monitoring=?, is_active=? WHERE id=?",
+            (req.full_name.strip(), req.role, p_chk, p_mon, req.is_active, uid),
         )
     log_audit(
         conn, admin, "UPDATE", "USER", old["email"],
-        f"name={old['full_name']}, role={old['role']}, active={old['is_active']}",
-        f"name={req.full_name}, role={req.role}, active={req.is_active}",
-        "Cập nhật tài khoản"
+        f"role={old['role']}, check={old.get('perm_check')}, mon={old.get('perm_monitoring')}",
+        f"role={req.role}, check={p_chk}, mon={p_mon}, active={req.is_active}",
+        "Cập nhật phân quyền tài khoản"
     )
     conn.commit()
     conn.close()
@@ -276,17 +347,27 @@ def create_spec(req: SpecReq, admin=Depends(require_admin)):
         conn.close()
         raise HTTPException(status_code=400, detail="Cấu hình Model / Item / Công đoạn này đã tồn tại.")
     now = datetime.now().isoformat(timespec="seconds")
+    eff_date = (req.effective_date or now[:10]).strip()[:10]
     conn.execute(
         """
         INSERT INTO master_specs
-        (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, unit, measure_machine, lines_csv, machines_csv, needles_csv, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, unit, measure_machine, lines_csv, machines_csv, needles_csv, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (req.model.strip(), req.item_group, req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
-         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.unit.strip(), req.measure_machine.strip(),
+         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), req.unit.strip(), req.measure_machine.strip(),
          req.lines_csv, req.machines_csv, req.needles_csv, now),
     )
-    new_val = f"Spec={req.spec_text} (USL={req.usl}, CL={req.cl}, LSL={req.lsl}, UCL={req.ucl}, LCL={req.lcl}, {req.unit})"
+    conn.execute(
+        """
+        INSERT INTO spec_history
+        (model, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, effective_date, changed_at, changed_by, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (req.model.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
+         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), eff_date, now, admin["email"], req.reason or "Thêm mới cấu hình"),
+    )
+    new_val = f"Spec={req.spec_text} (USL={req.usl}, CL={req.cl}, LSL={req.lsl}, UCL={req.ucl}, LCL={req.lcl}, Cycle={req.control_cycle}, Eff={eff_date})"
     log_audit(conn, admin, "CREATE", "SPEC", f"{req.model} | {req.item} | {req.process}", "", new_val, req.reason or "Thêm mới cấu hình")
     conn.commit()
     conn.close()
@@ -303,19 +384,30 @@ def update_spec(sid: int, req: SpecReq, admin=Depends(require_admin)):
     if not req.reason.strip():
         conn.close()
         raise HTTPException(status_code=400, detail="Vui lòng nhập Lý do thay đổi Spec.")
+    old = dict(old)
     now = datetime.now().isoformat(timespec="seconds")
+    eff_date = (req.effective_date or now[:10]).strip()[:10]
     conn.execute(
         """
         UPDATE master_specs
-        SET model=?, item_group=?, item=?, process=?, spec_type=?, spec_text=?, usl=?, cl=?, lsl=?, ucl=?, lcl=?, unit=?, measure_machine=?, lines_csv=?, machines_csv=?, needles_csv=?, updated_at=?
+        SET model=?, item_group=?, item=?, process=?, spec_type=?, spec_text=?, usl=?, cl=?, lsl=?, ucl=?, lcl=?, control_cycle=?, unit=?, measure_machine=?, lines_csv=?, machines_csv=?, needles_csv=?, updated_at=?
         WHERE id=?
         """,
         (req.model.strip(), req.item_group, req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
-         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.unit.strip(), req.measure_machine.strip(),
+         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), req.unit.strip(), req.measure_machine.strip(),
          req.lines_csv, req.machines_csv, req.needles_csv, now, sid),
     )
-    old_val = f"Spec={old['spec_text']} (USL={old['usl']}, CL={old['cl']}, LSL={old['lsl']}, UCL={old.get('ucl')}, LCL={old.get('lcl')}, {old['unit']})"
-    new_val = f"Spec={req.spec_text} (USL={req.usl}, CL={req.cl}, LSL={req.lsl}, UCL={req.ucl}, LCL={req.lcl}, {req.unit})"
+    conn.execute(
+        """
+        INSERT INTO spec_history
+        (model, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, effective_date, changed_at, changed_by, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (req.model.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
+         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), eff_date, now, admin["email"], req.reason.strip()),
+    )
+    old_val = f"Spec={old['spec_text']} (USL={old['usl']}, CL={old['cl']}, LSL={old['lsl']}, UCL={old.get('ucl')}, LCL={old.get('lcl')}, Cycle={old.get('control_cycle','')})"
+    new_val = f"Spec={req.spec_text} (USL={req.usl}, CL={req.cl}, LSL={req.lsl}, UCL={req.ucl}, LCL={req.lcl}, Cycle={req.control_cycle}, Eff={eff_date})"
     log_audit(conn, admin, "UPDATE", "SPEC", f"{req.model} | {req.item} | {req.process}", old_val, new_val, req.reason.strip())
     conn.commit()
     conn.close()
@@ -338,11 +430,19 @@ def delete_spec(sid: int, reason: str = Query(""), admin=Depends(require_admin))
 
 
 @app.get("/api/audit-logs")
-def list_audit_logs(user=Depends(get_current_user)):
+def list_audit_logs(admin=Depends(require_admin)):
     conn = get_conn()
     rows = conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 300").fetchall()
     conn.close()
     return {"logs": [dict(r) for r in rows]}
+
+
+@app.get("/api/spec-history")
+def list_spec_history(user=Depends(get_current_user)):
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM spec_history ORDER BY effective_date DESC, id DESC LIMIT 300").fetchall()
+    conn.close()
+    return {"history": [dict(r) for r in rows]}
 
 
 # ---------- Measurements, Import & OK/NG ----------
@@ -372,18 +472,21 @@ async def preview_import(file: UploadFile = File(...), user=Depends(get_current_
 
 @app.post("/api/import/confirm")
 def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=Depends(get_current_user)):
-    scope = "customer" if scope == "customer" else "internal"
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "entry")
     conn = get_conn()
     specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs").fetchall()]
+    hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history").fetchall()]
     spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
     now = datetime.now().isoformat(timespec="seconds")
     inserted = 0
     ng_count = 0
 
     for row in req.rows:
-        sp = spec_map.get((row.model, row.item, row.process))
-        if not sp:
+        base_sp = spec_map.get((row.model, row.item, row.process))
+        if not base_sp:
             continue
+        sp = get_effective_spec(hist_rows, base_sp, row.measure_date)
         status, ng_details = evaluate_ok_ng(
             [row.spl_1, row.spl_2, row.spl_3],
             sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
@@ -408,18 +511,24 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
 
 @app.post("/api/measurements")
 def add_single_measurement(req: MeasurementReq, scope: str = Query("internal"), user=Depends(get_current_user)):
-    scope = "customer" if scope == "customer" else "internal"
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "entry" if scope == "internal" else "edit")
     conn = get_conn()
-    sp = conn.execute(
+    base_sp = conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
         (req.model, req.item, req.process),
     ).fetchone()
-    if not sp:
+    if not base_sp:
         conn.close()
         raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho Model/Item/Công đoạn đã chọn.")
+    hist_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
+        (req.model, req.item, req.process),
+    ).fetchall()]
+    sp = get_effective_spec(hist_rows, dict(base_sp), req.measure_date)
     status, ng_details = evaluate_ok_ng(
         [req.spl_1, req.spl_2, req.spl_3],
-        sp["spec_type"], sp["usl"], sp["lsl"], sp["ucl"], sp["lcl"]
+        sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
     )
     now = datetime.now().isoformat(timespec="seconds")
     conn.execute(
@@ -450,7 +559,8 @@ def list_measurements(
     needle: Optional[str] = Query(None),
     user=Depends(get_current_user),
 ):
-    scope = "customer" if scope == "customer" else "internal"
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "view")
     conn = get_conn()
     q = "SELECT * FROM measurements WHERE system_scope = ?"
     params = [scope]
@@ -494,16 +604,23 @@ def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_u
     if not old:
         conn.close()
         raise HTTPException(status_code=404, detail="Không tìm thấy dữ liệu đo.")
-    sp = conn.execute(
+    old = dict(old)
+    require_scope_perm(user, old["system_scope"], "edit")
+    base_sp = conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
         (req.model, req.item, req.process),
     ).fetchone()
-    if not sp:
+    if not base_sp:
         conn.close()
         raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho Model/Item/Công đoạn đã chọn.")
+    hist_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
+        (req.model, req.item, req.process),
+    ).fetchall()]
+    sp = get_effective_spec(hist_rows, dict(base_sp), req.measure_date)
     status, ng_details = evaluate_ok_ng(
         [req.spl_1, req.spl_2, req.spl_3],
-        sp["spec_type"], sp["usl"], sp["lsl"], sp["ucl"], sp["lcl"]
+        sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
     )
     is_cust = old["system_scope"] == "customer"
     conn.execute(
@@ -529,21 +646,28 @@ def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_u
 
 @app.put("/api/measurements/{mid}/after")
 def update_measurement_after(mid: int, req: AfterMeasurementReq, user=Depends(get_current_user)):
+    require_scope_perm(user, "internal", "edit")
     conn = get_conn()
     old = conn.execute("SELECT * FROM measurements WHERE id = ?", (mid,)).fetchone()
     if not old:
         conn.close()
         raise HTTPException(status_code=404, detail="Không tìm thấy dữ liệu đo.")
-    sp = conn.execute(
+    old = dict(old)
+    base_sp = conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
         (old["model"], old["item"], old["process"]),
     ).fetchone()
-    if not sp:
+    if not base_sp:
         conn.close()
         raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho công đoạn này.")
+    hist_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
+        (old["model"], old["item"], old["process"]),
+    ).fetchall()]
+    sp = get_effective_spec(hist_rows, dict(base_sp), old["measure_date"])
     after_status, after_ng = evaluate_ok_ng(
         [req.after_spl_1, req.after_spl_2, req.after_spl_3],
-        sp["spec_type"], sp["usl"], sp["lsl"], sp["ucl"], sp["lcl"]
+        sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
     )
     conn.execute(
         """
@@ -567,15 +691,18 @@ def update_measurement_after(mid: int, req: AfterMeasurementReq, user=Depends(ge
 @app.delete("/api/measurements/{mid}")
 def delete_measurement(mid: int, user=Depends(get_current_user)):
     conn = get_conn()
-    conn.execute("DELETE FROM measurements WHERE id = ?", (mid,))
-    conn.commit()
+    old = conn.execute("SELECT system_scope FROM measurements WHERE id = ?", (mid,)).fetchone()
+    if old:
+        require_scope_perm(user, old["system_scope"], "edit")
+        conn.execute("DELETE FROM measurements WHERE id = ?", (mid,))
+        conn.commit()
     conn.close()
     return {"ok": True}
 
 
-# ---------- Transfer Internal (After OK) -> Customer ----------
+# ---------- Transfer Internal (After OK) -> Customer (Admin Only) ----------
 @app.post("/api/transfer")
-def transfer_to_customer(req: TransferReq, user=Depends(get_current_user)):
+def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
     """
     Transfer only OK records (using After values for improved NG rows) from Internal -> Customer.
     Never overwrites Customer records that have is_manual_edited = 1.
@@ -639,12 +766,12 @@ def transfer_to_customer(req: TransferReq, user=Depends(get_current_user)):
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK', '', 'customer', ?, 0, ?, ?)
                 """,
                 (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
-                 r["machine"], r["needle"], s1, s2, s3, r["id"], user["email"], now),
+                 r["machine"], r["needle"], s1, s2, s3, r["id"], admin["email"], now),
             )
             inserted += 1
 
     log_audit(
-        conn, user, "TRANSFER", "CUSTOMER_SYNC",
+        conn, admin, "TRANSFER", "CUSTOMER_SYNC",
         f"{req.model} | {req.month}" + (f" | {req.process}" if req.process else ""),
         "",
         f"inserted={inserted}, updated={updated}, protected={skipped_protected}, skipped_ng={skipped_ng}",
@@ -674,7 +801,8 @@ def overview_dashboard(
     lang: str = Query("vi"),
     user=Depends(get_current_user),
 ):
-    scope = "customer" if scope == "customer" else "internal"
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "view")
     conn = get_conn()
     if item_group and item_group != "ALL":
         specs = [dict(r) for r in conn.execute(
@@ -857,7 +985,8 @@ def dashboard_stats(
     mode: str = Query("before"),  # 'before' | 'after'
     user=Depends(get_current_user),
 ):
-    scope = "customer" if scope == "customer" else "internal"
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "view")
     conn = get_conn()
     sp = conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
@@ -868,6 +997,10 @@ def dashboard_stats(
         raise HTTPException(status_code=404, detail="Không tìm thấy công đoạn cho (Model, Item, Process) này.")
     sp = dict(sp)
 
+    hist_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
+        (model, sp["item"], process),
+    ).fetchall()]
     all_proc_rows = [dict(r) for r in conn.execute(
         "SELECT * FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=? AND item=? AND process=?",
         (scope, month, model, sp["item"], process),
@@ -923,9 +1056,22 @@ def dashboard_stats(
                 day_vals[d_int].append(float(r[k]))
 
     stats = compute_daily_and_monthly_stats(day_vals, days_in_month, sp["spec_type"], sp["usl"], sp["lsl"])
+    daily_limits = {}
+    for d in range(1, days_in_month + 1):
+        d_str = f"{month}-{d:02d}"
+        eff = get_effective_spec(hist_rows, sp, d_str)
+        daily_limits[d] = {
+            "usl": eff.get("usl"),
+            "ucl": eff.get("ucl"),
+            "cl": eff.get("cl"),
+            "lcl": eff.get("lcl"),
+            "lsl": eff.get("lsl"),
+        }
+
     return {
         "spec": sp,
         "stats": stats,
+        "daily_limits": daily_limits,
         "days_in_month": days_in_month,
         "proc_ng_count": proc_ng,
         "proc_warn_count": proc_warn,
@@ -934,6 +1080,153 @@ def dashboard_stats(
         "filter_options": filter_options,
         "mode": mode,
     }
+
+
+# ---------- Checklist Ngày (Working / Non-working Day Matrix) ----------
+@app.get("/api/checklist")
+def get_checklist(
+    scope: str = Query("internal"),
+    month: str = Query(...),
+    model: str = Query("SO1C34"),
+    item: Optional[str] = Query(None),
+    process: Optional[str] = Query(None),
+    view_mode: str = Query("process"),  # 'process' | 'line' | 'machine'
+    user=Depends(get_current_user),
+):
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "view")
+    conn = get_conn()
+    q_sp = "SELECT * FROM master_specs WHERE model=?"
+    p_sp: List[Any] = [model]
+    if item:
+        q_sp += " AND item=?"
+        p_sp.append(item)
+    if process:
+        q_sp += " AND process=?"
+        p_sp.append(process)
+    q_sp += " ORDER BY item_group, id"
+    specs = [dict(r) for r in conn.execute(q_sp, p_sp).fetchall()]
+
+    meas = [dict(r) for r in conn.execute(
+        "SELECT measure_date, item, process, line, machine FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=?",
+        (scope, month, model),
+    ).fetchall()]
+    work_statuses = [dict(r) for r in conn.execute(
+        "SELECT work_date, scope_key, status, note FROM daily_work_status WHERE substr(work_date, 1, 7)=?",
+        (month,),
+    ).fetchall()]
+    conn.close()
+
+    ws_map = {(w["work_date"], w["scope_key"]): w for w in work_statuses}
+    y, m = map(int, month.split("-"))
+    days_in_month = calendar.monthrange(y, m)[1]
+
+    rows_out = []
+    total_work_cells = 0
+    total_full_cells = 0
+
+    def split_csv(val, fallback):
+        arr = [x.strip() for x in (val or "").split(",") if x.strip()]
+        return arr if arr else fallback
+
+    for sp in specs:
+        lines = split_csv(sp.get("lines_csv"), ["Line 1"])
+        mcs = split_csv(sp.get("machines_csv"), [""])
+        nds = split_csv(sp.get("needles_csv"), [""])
+        times_cnt = 2 if sp["item_group"] == "Bond Auto" else 1
+        sp_meas = [r for r in meas if r["item"] == sp["item"] and r["process"] == sp["process"]]
+
+        if view_mode == "line":
+            sub_items = [
+                (f"{sp['model']}|{sp['item']}|{sp['process']}|{ln}", f"{sp['process']} — {ln}", sp["item"], times_cnt * len(mcs) * len(nds),
+                 lambda r, _ln=ln: r["line"] == _ln)
+                for ln in lines
+            ]
+        elif view_mode == "machine":
+            mc_list = [x for x in mcs if x] or ["-"]
+            sub_items = [
+                (f"{sp['model']}|{sp['item']}|{sp['process']}|{mc}", f"{sp['process']} — {mc}", sp["item"],
+                 times_cnt * len(lines) * len(nds),
+                 lambda r, _mc=mc: (r["machine"] or "-") == _mc)
+                for mc in mc_list
+            ]
+        else:
+            sub_items = [
+                (f"{sp['model']}|{sp['item']}|{sp['process']}", sp["process"], sp["item"], times_cnt * len(lines) * len(mcs) * len(nds),
+                 lambda r: True)
+            ]
+
+        for skey, lbl, sublbl, expected, pred in sub_items:
+            cells = {}
+            row_work = 0
+            row_full = 0
+            for d in range(1, days_in_month + 1):
+                d_str = f"{month}-{d:02d}"
+                actual = sum(1 for r in sp_meas if r["measure_date"] == d_str and pred(r))
+                ws_obj = ws_map.get((d_str, skey)) or ws_map.get((d_str, f"{sp['model']}|{sp['item']}|{sp['process']}")) or ws_map.get((d_str, "ALL"))
+                w_status = ws_obj["status"] if ws_obj else "WORK"
+                w_note = ws_obj["note"] if ws_obj else ""
+
+                if w_status in ("OFF", "MAINTENANCE"):
+                    c_state = w_status
+                else:
+                    row_work += 1
+                    total_work_cells += 1
+                    if actual >= expected and actual > 0:
+                        c_state = "FULL"
+                        row_full += 1
+                        total_full_cells += 1
+                    elif actual > 0:
+                        c_state = "PARTIAL"
+                    else:
+                        c_state = "MISSING"
+
+                cells[d] = {
+                    "date": d_str,
+                    "actual": actual,
+                    "expected": expected,
+                    "state": c_state,
+                    "work_status": w_status,
+                    "note": w_note,
+                }
+            comp_pct = round((row_full / row_work) * 100, 1) if row_work else 100.0
+            rows_out.append({
+                "scope_key": skey,
+                "label": lbl,
+                "sublabel": sublbl,
+                "control_cycle": sp.get("control_cycle", ""),
+                "expected": expected,
+                "completeness_pct": comp_pct,
+                "cells": cells,
+            })
+
+    overall_pct = round((total_full_cells / total_work_cells) * 100, 1) if total_work_cells else 100.0
+    return {"days_in_month": days_in_month, "overall_completeness": overall_pct, "rows": rows_out}
+
+
+@app.post("/api/checklist/status")
+def set_checklist_status(req: WorkStatusReq, scope: str = Query("internal"), user=Depends(get_current_user)):
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "entry" if scope == "internal" else "edit")
+    conn = get_conn()
+    now = datetime.now().isoformat(timespec="seconds")
+    existing = conn.execute(
+        "SELECT id FROM daily_work_status WHERE work_date=? AND scope_key=?",
+        (req.work_date, req.scope_key),
+    ).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE daily_work_status SET status=?, note=?, confirmed_by=?, confirmed_at=? WHERE id=?",
+            (req.status, req.note.strip(), user["email"], now, existing["id"]),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO daily_work_status (work_date, scope_key, status, note, confirmed_by, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (req.work_date, req.scope_key, req.status, req.note.strip(), user["email"], now),
+        )
+    conn.commit()
+    conn.close()
+    return {"ok": True}
 
 
 # ---------- Export Monitoring Excel with Native Chart ----------
@@ -946,7 +1239,8 @@ def export_excel(
     mode: str = Query("before"),
     user=Depends(get_current_user),
 ):
-    scope = "customer" if scope == "customer" else "internal"
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "view")
     conn = get_conn()
     specs = [dict(r) for r in conn.execute(
         "SELECT * FROM master_specs WHERE model=? AND item_group=? ORDER BY id",
@@ -955,12 +1249,22 @@ def export_excel(
     if not specs:
         conn.close()
         raise HTTPException(status_code=404, detail="Không có công đoạn nào cho nhóm này.")
+    hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history WHERE model=?", (model,)).fetchall()]
     spec_keys = {(s["item"], s["process"]) for s in specs}
     all_meas = [dict(r) for r in conn.execute(
         "SELECT * FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=?",
         (scope, month, model),
     ).fetchall()]
     conn.close()
+
+    y, m = map(int, month.split("-"))
+    days_in_month = calendar.monthrange(y, m)[1]
+    daily_limits_by_spec = {}
+    for sp in specs:
+        dmap = {}
+        for d in range(1, days_in_month + 1):
+            dmap[d] = get_effective_spec(hist_rows, sp, f"{month}-{d:02d}")
+        daily_limits_by_spec[(sp["item"], sp["process"])] = dmap
 
     meas = []
     for r in all_meas:
@@ -972,7 +1276,7 @@ def export_excel(
             r["status"] = r.get("after_status") or r["status"]
         meas.append(r)
 
-    xlsx_bytes = export_monitoring_excel(month, item_group, specs, meas)
+    xlsx_bytes = export_monitoring_excel(month, item_group, specs, meas, daily_limits_by_spec=daily_limits_by_spec)
     safe_group = item_group.replace(" ", "_")
     filename = f"PQC_{scope.upper()}_{model}_Monitoring_{safe_group}_{month}_{mode}.xlsx"
     return StreamingResponse(
