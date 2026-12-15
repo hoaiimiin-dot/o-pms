@@ -82,6 +82,59 @@ def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
     return buf.getvalue()
 
 
+def export_all_data_flat_excel(
+    specs: List[Dict[str, Any]],
+    measurements: List[Dict[str, Any]],
+    title_label: str = "ALL DATA",
+) -> bytes:
+    """Export flat multi-month / full-dataset Excel workbook with Master Specs reference."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "All_Measurements"
+
+    headers = [
+        "Date", "Month", "Model", "Item", "Process", "Shift", "Line",
+        "Time", "Machine", "Needle", "SPL_1", "SPL_2", "SPL_3",
+        "Status", "NG_Details", "After_SPL_1", "After_SPL_2", "After_SPL_3", "After_Status", "Action_Note"
+    ]
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        c = ws.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = THIN_BORDER
+        ws.column_dimensions[get_column_letter(col_idx)].width = 14
+    ws.column_dimensions["E"].width = 24
+    ws.column_dimensions["O"].width = 30
+
+    for m in measurements:
+        ws.append([
+            m["measure_date"], m["measure_date"][:7], m["model"], m["item"], m["process"],
+            m["shift"], m["line"], m["time_slot"], m.get("machine") or "", m.get("needle") or "",
+            m.get("spl_1"), m.get("spl_2"), m.get("spl_3"), m.get("status"), m.get("ng_details") or "",
+            m.get("after_spl_1"), m.get("after_spl_2"), m.get("after_spl_3"), m.get("after_status") or "", m.get("action_note") or "",
+        ])
+
+    ws_sp = wb.create_sheet("Master_Specs")
+    sp_headers = ["Model", "Item_Group", "Item", "Process", "Control_Cycle", "Spec_Type", "USL", "UCL", "CL", "LCL", "LSL", "Unit"]
+    ws_sp.append(sp_headers)
+    for col_idx in range(1, len(sp_headers) + 1):
+        c = ws_sp.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        ws_sp.column_dimensions[get_column_letter(col_idx)].width = 16
+    for sp in specs:
+        ws_sp.append([
+            sp["model"], sp["item_group"], sp["item"], sp["process"], sp.get("control_cycle", ""),
+            sp["spec_type"], sp["usl"], sp.get("ucl"), sp["cl"], sp.get("lcl"), sp["lsl"], sp["unit"]
+        ])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], Dict[str, Any]]) -> Dict[str, Any]:
     """
     Parse uploaded flat Excel file, validate against spec_map[(model, item, process)],
@@ -186,6 +239,7 @@ def export_monitoring_excel(
     specs: List[Dict[str, Any]],
     measurements: List[Dict[str, Any]],
     daily_limits_by_spec: Dict[Tuple[str, str], Dict[int, Dict[str, Any]]] = None,
+    active_filters: Dict[str, str] = None,
 ) -> bytes:
     """
     Export full PQC Monitoring workbook (.xlsx) for a given YYYY-MM and item_group ('Bond Auto' or 'Push Test'),
@@ -256,11 +310,15 @@ def export_monitoring_excel(
         # 2. Build Matrix Rows (starting at row 19)
         # Determine combinations from Master Spec OR actual measurements
         proc_meas = by_proc.get((sp["item"], proc_name), [])
-        shifts = ["Day", "Night"]
-        lines = [x.strip() for x in sp["lines_csv"].split(",") if x.strip()] or ["Line 1"]
+        flt = active_filters or {}
+        shifts = [flt["shift"]] if flt.get("shift") else ["Day", "Night"]
+        all_lines = [x.strip() for x in sp["lines_csv"].split(",") if x.strip()] or ["Line 1"]
+        lines = [flt["line"]] if flt.get("line") else all_lines
         times = ["Time 1", "Time 2"] if sp["item_group"] == "Bond Auto" else ["Time 1"]
-        machines = [x.strip() for x in sp["machines_csv"].split(",") if x.strip()] or [""]
-        needles = [x.strip() for x in sp["needles_csv"].split(",") if x.strip()] or [""]
+        all_mcs = [x.strip() for x in sp["machines_csv"].split(",") if x.strip()] or [""]
+        machines = [flt["machine"]] if flt.get("machine") else all_mcs
+        all_nds = [x.strip() for x in sp["needles_csv"].split(",") if x.strip()] or [""]
+        needles = [flt["needle"]] if flt.get("needle") else all_nds
 
         # Also include any extra combos present in measurements
         combo_set = []
@@ -530,6 +588,59 @@ def export_monitoring_excel(
 
     if len(wb.sheetnames) > 1:
         wb.remove(default_ws)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_all_data_flat_excel(
+    specs: List[Dict[str, Any]],
+    measurements: List[Dict[str, Any]],
+    title_label: str = "ALL DATA",
+) -> bytes:
+    """Export flat multi-month / full-dataset Excel workbook with Master Specs reference."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "All_Measurements"
+
+    headers = [
+        "Date", "Month", "Model", "Item", "Process", "Shift", "Line",
+        "Time", "Machine", "Needle", "SPL_1", "SPL_2", "SPL_3",
+        "Status", "NG_Details", "After_SPL_1", "After_SPL_2", "After_SPL_3", "After_Status", "Action_Note"
+    ]
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        c = ws.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = THIN_BORDER
+        ws.column_dimensions[get_column_letter(col_idx)].width = 14
+    ws.column_dimensions["E"].width = 24
+    ws.column_dimensions["O"].width = 30
+
+    for m in measurements:
+        ws.append([
+            m["measure_date"], m["measure_date"][:7], m["model"], m["item"], m["process"],
+            m["shift"], m["line"], m["time_slot"], m.get("machine") or "", m.get("needle") or "",
+            m.get("spl_1"), m.get("spl_2"), m.get("spl_3"), m.get("status"), m.get("ng_details") or "",
+            m.get("after_spl_1"), m.get("after_spl_2"), m.get("after_spl_3"), m.get("after_status") or "", m.get("action_note") or "",
+        ])
+
+    ws_sp = wb.create_sheet("Master_Specs")
+    sp_headers = ["Model", "Item_Group", "Item", "Process", "Control_Cycle", "Spec_Type", "USL", "UCL", "CL", "LCL", "LSL", "Unit"]
+    ws_sp.append(sp_headers)
+    for col_idx in range(1, len(sp_headers) + 1):
+        c = ws_sp.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        ws_sp.column_dimensions[get_column_letter(col_idx)].width = 16
+    for sp in specs:
+        ws_sp.append([
+            sp["model"], sp["item_group"], sp["item"], sp["process"], sp.get("control_cycle", ""),
+            sp["spec_type"], sp["usl"], sp.get("ucl"), sp["cl"], sp.get("lcl"), sp["lsl"], sp["unit"]
+        ])
 
     buf = io.BytesIO()
     wb.save(buf)

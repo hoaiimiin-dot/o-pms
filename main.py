@@ -10,7 +10,7 @@ from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from database import get_conn, init_db, hash_password, verify_password
 from spc_engine import evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr, compute_histogram, generate_spc_insights
-from excel_io import generate_import_template_bytes, parse_import_excel, export_monitoring_excel
+from excel_io import generate_import_template_bytes, parse_import_excel, export_monitoring_excel, export_all_data_flat_excel
 
 SECRET_KEY = os.environ.get("PQC_SECRET_KEY", "pqc-monitoring-dev-secret-change-in-prod")
 SERIALIZER = URLSafeTimedSerializer(SECRET_KEY)
@@ -1233,42 +1233,64 @@ def set_checklist_status(req: WorkStatusReq, scope: str = Query("internal"), use
 @app.get("/api/export")
 def export_excel(
     scope: str = Query("internal"),
-    month: str = Query(...),
-    item_group: str = Query(...),
+    month: str = Query("2026-12"),
     model: str = Query("SO1C34"),
+    export_scope: Optional[str] = Query(None),  # 'current' | 'item' | 'group' | 'all'
+    item_group: Optional[str] = Query(None),
+    item: Optional[str] = Query(None),
+    process: Optional[str] = Query(None),
+    line: Optional[str] = Query(None),
+    shift: Optional[str] = Query(None),
+    machine: Optional[str] = Query(None),
+    needle: Optional[str] = Query(None),
     mode: str = Query("before"),
     user=Depends(get_current_user),
 ):
     scope = normalize_scope(scope)
     require_scope_perm(user, scope, "view")
+    if not export_scope:
+        export_scope = "group" if item_group else "all"
+
     conn = get_conn()
-    specs = [dict(r) for r in conn.execute(
-        "SELECT * FROM master_specs WHERE model=? AND item_group=? ORDER BY id",
-        (model, item_group),
-    ).fetchall()]
+    q_sp = "SELECT * FROM master_specs WHERE model=?"
+    p_sp: List[Any] = [model]
+    if export_scope == "current" and item and process:
+        q_sp += " AND item=? AND process=?"
+        p_sp.extend([item, process])
+    elif export_scope == "item" and item:
+        q_sp += " AND item=?"
+        p_sp.append(item)
+    elif export_scope == "group" and item_group:
+        q_sp += " AND item_group=?"
+        p_sp.append(item_group)
+    q_sp += " ORDER BY item_group, id"
+    specs = [dict(r) for r in conn.execute(q_sp, p_sp).fetchall()]
     if not specs:
         conn.close()
-        raise HTTPException(status_code=404, detail="Không có công đoạn nào cho nhóm này.")
+        raise HTTPException(status_code=404, detail="Không có công đoạn nào phù hợp để xuất Excel.")
+
     hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history WHERE model=?", (model,)).fetchall()]
-    spec_keys = {(s["item"], s["process"]) for s in specs}
-    all_meas = [dict(r) for r in conn.execute(
-        "SELECT * FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=?",
-        (scope, month, model),
-    ).fetchall()]
+    q_m = "SELECT * FROM measurements WHERE system_scope=? AND model=?"
+    p_m: List[Any] = [scope, model]
+    if month and month.upper() != "ALL":
+        q_m += " AND substr(measure_date, 1, 7)=?"
+        p_m.append(month)
+    q_m += " ORDER BY measure_date, id"
+    all_meas = [dict(r) for r in conn.execute(q_m, p_m).fetchall()]
     conn.close()
 
-    y, m = map(int, month.split("-"))
-    days_in_month = calendar.monthrange(y, m)[1]
-    daily_limits_by_spec = {}
-    for sp in specs:
-        dmap = {}
-        for d in range(1, days_in_month + 1):
-            dmap[d] = get_effective_spec(hist_rows, sp, f"{month}-{d:02d}")
-        daily_limits_by_spec[(sp["item"], sp["process"])] = dmap
-
+    spec_keys = {(s["item"], s["process"]) for s in specs}
     meas = []
     for r in all_meas:
         if (r["item"], r["process"]) not in spec_keys:
+            continue
+        if line and r["line"] != line:
+            continue
+        if shift and r["shift"] != shift:
+            continue
+        if machine and (r.get("machine") or "") != machine:
+            continue
+        if needle and (r.get("needle") or "") != needle:
             continue
         if mode == "after" and r.get("is_improved") == 1 and any(r.get(k) is not None for k in ("after_spl_1", "after_spl_2", "after_spl_3")):
             r = dict(r)
@@ -1276,9 +1298,28 @@ def export_excel(
             r["status"] = r.get("after_status") or r["status"]
         meas.append(r)
 
-    xlsx_bytes = export_monitoring_excel(month, item_group, specs, meas, daily_limits_by_spec=daily_limits_by_spec)
-    safe_group = item_group.replace(" ", "_")
-    filename = f"PQC_{scope.upper()}_{model}_Monitoring_{safe_group}_{month}_{mode}.xlsx"
+    if month.upper() == "ALL":
+        xlsx_bytes = export_all_data_flat_excel(specs, meas)
+        filename = f"PQC_{scope.upper()}_{model}_ALL_MONTHS_{export_scope}_{mode}.xlsx"
+    else:
+        y, m = map(int, month.split("-"))
+        days_in_month = calendar.monthrange(y, m)[1]
+        daily_limits_by_spec = {}
+        for sp in specs:
+            dmap = {}
+            for d in range(1, days_in_month + 1):
+                dmap[d] = get_effective_spec(hist_rows, sp, f"{month}-{d:02d}")
+            daily_limits_by_spec[(sp["item"], sp["process"])] = dmap
+
+        active_flt = {k: v for k, v in [("line", line), ("shift", shift), ("machine", machine), ("needle", needle)] if v}
+        label_part = (process or item or item_group or "ALL").replace(" ", "_")
+        xlsx_bytes = export_monitoring_excel(
+            month, label_part, specs, meas,
+            daily_limits_by_spec=daily_limits_by_spec,
+            active_filters=active_flt if export_scope == "current" else None,
+        )
+        filename = f"PQC_{scope.upper()}_{model}_{label_part}_{month}_{mode}.xlsx"
+
     return StreamingResponse(
         iter([xlsx_bytes]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

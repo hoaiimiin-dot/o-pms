@@ -246,8 +246,8 @@
                 <div><label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_process">Công đoạn</label><select id="dash-process" onchange="resetSubFiltersAndLoad()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50 min-w-[200px]"></select></div>
               </div>
               <div class="flex flex-wrap gap-2">
-                <button onclick="exportExcel('Bond Auto')" class="px-3.5 py-2 bg-[#10B981] hover:bg-emerald-600 text-white text-xs font-semibold rounded-xl shadow-sm transition active:scale-[0.98]" data-i18n="btn_exp_bond">↓ Xuất Excel Bond Auto</button>
-                <button onclick="exportExcel('Push Test')" class="px-3.5 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl shadow-sm transition active:scale-[0.98]" data-i18n="btn_exp_push">↓ Xuất Excel Push Test</button>
+                <button onclick="exportCurrentView()" class="px-3.5 py-2 bg-[#10B981] hover:bg-emerald-600 text-white text-xs font-semibold rounded-xl shadow-sm transition active:scale-[0.98]" data-i18n="btn_exp_current">↓ Xuất Excel đang xem</button>
+                <button onclick="openExportModal()" class="px-3.5 py-2 bg-[#EEF2FF] hover:bg-indigo-100 text-[#4F46E5] text-xs font-semibold rounded-xl border border-indigo-200 transition active:scale-[0.98]" data-i18n="btn_exp_custom">⚙ Tùy chọn Xuất...</button>
               </div>
             </div>
 
@@ -435,6 +435,57 @@
     </div>
   </div>
 
+  <!-- FLEXIBLE EXPORT EXCEL MODAL -->
+  <div id="export-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
+    <div class="p-card max-w-md w-full p-6 space-y-4">
+      <h3 class="font-bold text-slate-800" data-i18n="exp_modal_title">Tùy chọn Xuất Excel</h3>
+      <form onsubmit="runCustomExport(event)" class="space-y-3 text-xs">
+        <div>
+          <label class="font-medium text-slate-600" data-i18n="exp_scope_lbl">Phạm vi dữ liệu</label>
+          <select id="ex-scope" onchange="toggleExportFields()" class="w-full mt-1 px-3 py-2 border rounded-xl">
+            <option value="current" data-i18n="exp_opt_current">Công đoạn đang xem (theo bộ lọc Chart)</option>
+            <option value="item" data-i18n="exp_opt_item">Theo Item (Bond Weight / Grease Weight / Push Test)</option>
+            <option value="group" data-i18n="exp_opt_group">Theo Nhóm (Bond Auto / Push Test)</option>
+            <option value="all" data-i18n="exp_opt_all">Toàn bộ tất cả công đoạn</option>
+          </select>
+        </div>
+        <div id="ex-item-wrap" class="hidden">
+          <label class="font-medium text-slate-600">Item</label>
+          <select id="ex-item" class="w-full mt-1 px-3 py-2 border rounded-xl"></select>
+        </div>
+        <div id="ex-group-wrap" class="hidden">
+          <label class="font-medium text-slate-600" data-i18n="lbl_group">Nhóm hạng mục</label>
+          <select id="ex-group" class="w-full mt-1 px-3 py-2 border rounded-xl"><option value="Bond Auto">Bond Auto</option><option value="Push Test">Push Test</option></select>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="font-medium text-slate-600" data-i18n="lbl_month">Tháng</label>
+            <input id="ex-month" type="month" class="w-full mt-1 px-3 py-1.5 border rounded-xl" />
+          </div>
+          <div>
+            <label class="font-medium text-slate-600">Model</label>
+            <select id="ex-model" class="w-full mt-1 px-3 py-1.5 border rounded-xl"></select>
+          </div>
+        </div>
+        <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+          <input id="ex-all-months" type="checkbox" onchange="document.getElementById('ex-month').disabled = this.checked" class="rounded text-[#4F46E5]" />
+          <span data-i18n="exp_all_months">Xuất tất cả các tháng (File dữ liệu tổng hợp)</span>
+        </label>
+        <div>
+          <label class="font-medium text-slate-600">Mode</label>
+          <select id="ex-mode" class="w-full mt-1 px-3 py-1.5 border rounded-xl">
+            <option value="before">Before</option>
+            <option value="after">After</option>
+          </select>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeExportModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button>
+          <button type="submit" class="px-4 py-2 bg-[#10B981] text-white rounded-xl font-semibold" data-i18n="btn_download_excel">Tải Excel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- CHECKLIST WORK STATUS MODAL -->
   <div id="chk-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
     <div class="p-card max-w-md w-full p-6 space-y-4">
@@ -606,7 +657,9 @@ const I18N = {
     kpi_total: "Tổng lượt đo", kpi_okrate: "Tỷ lệ đạt (OK %)", kpi_ng: "Điểm NG", kpi_warn: "Cảnh báo (UCL/LCL)", kpi_avgcpk: "Cpk Trung bình",
     spc_insights_title: "Nhận định Chuyên gia SPC / PQC", alerts_title: "Cảnh báo nổi bật",
     chart_cpk: "So sánh Cpk (1.33 & 1.67)", chart_pareto: "Biểu đồ Pareto (NG & Cảnh báo)", chart_hist: "Histogram Phân phối", chart_lineshift: "Hiệu suất Line × Shift",
-    btn_exp_bond: "↓ Xuất Excel Bond Auto", btn_exp_push: "↓ Xuất Excel Push Test", mode_before: "Trước xử lý (Before)", mode_after: "Sau xử lý (After)",
+    btn_exp_current: "↓ Xuất Excel đang xem", btn_exp_custom: "⚙ Tùy chọn Xuất...", exp_modal_title: "Tùy chọn Xuất Excel", exp_scope_lbl: "Phạm vi dữ liệu",
+    exp_opt_current: "Công đoạn đang xem (theo bộ lọc Chart)", exp_opt_item: "Theo Item (Bond Weight / Grease Weight / Push Test)", exp_opt_group: "Theo Nhóm (Bond Auto / Push Test)", exp_opt_all: "Toàn bộ tất cả công đoạn",
+    exp_all_months: "Xuất tất cả các tháng (File dữ liệu tổng hợp)", btn_download_excel: "Tải Excel", mode_before: "Trước xử lý (Before)", mode_after: "Sau xử lý (After)",
     daily_chart_title: "Biểu đồ xu hướng theo ngày", daily_chart_legend: "Đỏ liền: USL/LSL (nhảy bậc theo ngày hiệu lực) | Vàng đứt: UCL/LCL | Điểm tròn lớn: Min/Max/Avg",
     meas_table_title: "Dữ liệu đo chi tiết", st_all: "Tất cả trạng thái", col_date: "Ngày", col_process: "Công đoạn / Item", col_status: "Phán định", col_detail: "Chi tiết / After", col_action: "Hành động", col_cycle: "Chu kỳ",
     import_title: "1. Import từ file Excel", dl_template: "↓ Tải file mẫu", import_desc: "Upload file Excel dạng bảng phẳng.", btn_preview: "Kiểm tra & Preview", manual_title: "2. Nhập liệu trực tiếp", btn_save_eval: "Lưu & Phán định", btn_confirm_import: "Xác nhận Lưu",
@@ -625,7 +678,9 @@ const I18N = {
     kpi_total: "Total Measurements", kpi_okrate: "OK Rate (%)", kpi_ng: "NG Points", kpi_warn: "Warnings (UCL/LCL)", kpi_avgcpk: "Average Cpk",
     spc_insights_title: "SPC / PQC Expert Insights", alerts_title: "Active Alerts",
     chart_cpk: "Cpk Comparison (1.33 & 1.67)", chart_pareto: "Pareto Chart (NG & Warnings)", chart_hist: "Distribution Histogram", chart_lineshift: "Line × Shift Performance",
-    btn_exp_bond: "↓ Export Bond Auto", btn_exp_push: "↓ Export Push Test", mode_before: "Before", mode_after: "After",
+    btn_exp_current: "↓ Export Current View", btn_exp_custom: "⚙ Export Options...", exp_modal_title: "Excel Export Options", exp_scope_lbl: "Export Scope",
+    exp_opt_current: "Current Process (with Chart Filters)", exp_opt_item: "By Item (Bond Weight / Grease Weight / Push Test)", exp_opt_group: "By Group (Bond Auto / Push Test)", exp_opt_all: "All Processes (Full Dataset)",
+    exp_all_months: "Export all months (Flat summary workbook)", btn_download_excel: "Download Excel", mode_before: "Before", mode_after: "After",
     daily_chart_title: "Daily Trend Chart", daily_chart_legend: "Solid Red: USL/LSL (stepped by effective date) | Dashed Yellow: UCL/LCL | Large Markers: Min/Max/Avg",
     meas_table_title: "Detailed Measurements", st_all: "All Statuses", col_date: "Date", col_process: "Process / Item", col_status: "Status", col_detail: "Details / After", col_action: "Action", col_cycle: "Control Cycle",
     import_title: "1. Excel Import", dl_template: "↓ Template", import_desc: "Upload flat Excel table.", btn_preview: "Validate & Preview", manual_title: "2. Direct Entry", btn_save_eval: "Save & Evaluate", btn_confirm_import: "Confirm & Save",
@@ -644,7 +699,9 @@ const I18N = {
     kpi_total: "총 측정 건수", kpi_okrate: "양품률 (OK %)", kpi_ng: "NG 건수", kpi_warn: "경고 (UCL/LCL)", kpi_avgcpk: "평균 Cpk",
     spc_insights_title: "SPC / PQC 전문가 자동 분석", alerts_title: "주요 이상 알림",
     chart_cpk: "공정별 Cpk 비교 (1.33 & 1.67)", chart_pareto: "파레토 차트", chart_hist: "히스토그램 분포", chart_lineshift: "Line × Shift 성과",
-    btn_exp_bond: "↓ Bond Auto 엑셀", btn_exp_push: "↓ Push Test 엑셀", mode_before: "개선 전 (Before)", mode_after: "개선 후 (After)",
+    btn_exp_current: "↓ 현재 화면 엑셀 다운로드", btn_exp_custom: "⚙ 내보내기 옵션...", exp_modal_title: "엑셀 내보내기 옵션", exp_scope_lbl: "데이터 범위",
+    exp_opt_current: "현재 선택 공정 (차트 필터 적용)", exp_opt_item: "항목별 (Bond Weight / Grease Weight / Push Test)", exp_opt_group: "그룹별 (Bond Auto / Push Test)", exp_opt_all: "전체 공정 (모든 데이터)",
+    exp_all_months: "전체 월 내보내기 (통합 데이터 시트)", btn_download_excel: "엑셀 다운로드", mode_before: "개선 전 (Before)", mode_after: "개선 후 (After)",
     daily_chart_title: "일일 추세 차트", daily_chart_legend: "빨간 실선: USL/LSL (적용일 기준 계단식) | 노란 점선: UCL/LCL | 큰 원형 마커: Min/Max/Avg",
     meas_table_title: "상세 측정 데이터", st_all: "전체 상태", col_date: "날짜", col_process: "공정 / 항목", col_status: "판정", col_detail: "상세 / After", col_action: "작업", col_cycle: "관리 주기",
     import_title: "1. 엑셀 업로드", dl_template: "↓ 표준 양식", import_desc: "단일 시트 엑셀 파일을 업로드하세요.", btn_preview: "검증 및 미리보기", manual_title: "2. 직접 입력", btn_save_eval: "저장 및 판정", btn_confirm_import: "저장 확정",
@@ -1186,7 +1243,69 @@ async function saveAfterMeas(e) {
   } catch (err) { alert(err.message); }
 }
 async function deleteMeas(id) { if (!confirm("Delete this row?")) return; try { await api(`/api/measurements/${id}`, { method: "DELETE" }); loadDashboard(); } catch (err) { alert(err.message); } }
-function exportExcel(itemGroup) { window.location.href = `/api/export?scope=${currentScope}&month=${document.getElementById("dash-month").value}&item_group=${encodeURIComponent(itemGroup)}&model=${encodeURIComponent(document.getElementById("dash-model").value)}&mode=${chartMode}`; }
+function exportCurrentView() {
+  const qs = new URLSearchParams({
+    scope: currentScope,
+    export_scope: "current",
+    month: document.getElementById("dash-month").value,
+    model: document.getElementById("dash-model").value,
+    item: document.getElementById("dash-item").value,
+    process: document.getElementById("dash-process").value,
+    mode: chartMode,
+  });
+  ["flt-line", "flt-shift", "flt-machine", "flt-needle"].forEach(id => {
+    const v = document.getElementById(id).value;
+    if (v) qs.set(id.replace("flt-", ""), v);
+  });
+  window.location.href = `/api/export?${qs.toString()}`;
+}
+
+function openExportModal() {
+  const models = [...new Set(allSpecs.map(s => s.model))];
+  const items = [...new Set(allSpecs.map(s => s.item))];
+  document.getElementById("ex-model").innerHTML = models.map(m => `<option value="${m}">${m}</option>`).join("");
+  document.getElementById("ex-model").value = document.getElementById("dash-model").value;
+  document.getElementById("ex-item").innerHTML = items.map(i => `<option value="${i}">${i}</option>`).join("");
+  document.getElementById("ex-item").value = document.getElementById("dash-item").value;
+  document.getElementById("ex-month").value = document.getElementById("dash-month").value;
+  document.getElementById("ex-month").disabled = false;
+  document.getElementById("ex-all-months").checked = false;
+  document.getElementById("ex-mode").value = chartMode;
+  toggleExportFields();
+  document.getElementById("export-modal").classList.remove("hidden");
+}
+function closeExportModal() { document.getElementById("export-modal").classList.add("hidden"); }
+function toggleExportFields() {
+  const sc = document.getElementById("ex-scope").value;
+  document.getElementById("ex-item-wrap").classList.toggle("hidden", sc !== "item");
+  document.getElementById("ex-group-wrap").classList.toggle("hidden", sc !== "group");
+}
+function runCustomExport(e) {
+  e.preventDefault();
+  const sc = document.getElementById("ex-scope").value;
+  const allMonths = document.getElementById("ex-all-months").checked;
+  const qs = new URLSearchParams({
+    scope: currentScope,
+    export_scope: sc,
+    month: allMonths ? "ALL" : document.getElementById("ex-month").value,
+    model: document.getElementById("ex-model").value,
+    mode: document.getElementById("ex-mode").value,
+  });
+  if (sc === "current") {
+    qs.set("item", document.getElementById("dash-item").value);
+    qs.set("process", document.getElementById("dash-process").value);
+    ["flt-line", "flt-shift", "flt-machine", "flt-needle"].forEach(id => {
+      const v = document.getElementById(id).value;
+      if (v) qs.set(id.replace("flt-", ""), v);
+    });
+  } else if (sc === "item") {
+    qs.set("item", document.getElementById("ex-item").value);
+  } else if (sc === "group") {
+    qs.set("item_group", document.getElementById("ex-group").value);
+  }
+  closeExportModal();
+  window.location.href = `/api/export?${qs.toString()}`;
+}
 
 async function previewImport() {
   const fi = document.getElementById("import-file-input"); if (!fi.files.length) return alert("Select .xlsx");
