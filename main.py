@@ -6,6 +6,7 @@ import calendar
 from datetime import datetime, timedelta
 from typing import Optional, List, Any, Dict
 from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFile, File, Query, Form
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -26,11 +27,25 @@ from excel_io import (
     generate_plan_template_bytes, export_plans_excel, parse_plan_excel,
 )
 
+from pdf_io import generate_customer_report_pdf
+
+ENV = os.environ.get("ENV", "development").strip().lower()
 SECRET_KEY = os.environ.get("PQC_SECRET_KEY", "pqc-monitoring-dev-secret-change-in-prod")
+if ENV == "production" and SECRET_KEY == "pqc-monitoring-dev-secret-change-in-prod":
+    raise RuntimeError("ENV=production requires a strong PQC_SECRET_KEY environment variable.")
 SERIALIZER = URLSafeTimedSerializer(SECRET_KEY)
 COOKIE_NAME = "pqc_session"
 
 app = FastAPI(title="O-PMS — Optrontec Vina PQC Monitoring System")
+allowed_origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
 init_db()
 
@@ -2759,3 +2774,303 @@ def spc_compare(
     b_stats = compute_spc_capability_and_stability(b_rows, sp)
     a_stats = compute_spc_capability_and_stability(a_rows, sp)
     return compare_before_after(b_stats, a_stats, b_period, a_period)
+
+
+# ---------- Customer Report Management & Immutability ----------
+class CustomerReportReq(BaseModel):
+    report_code: Optional[str] = None
+    project_id: Optional[int] = None
+    title: str
+    model: str = "SO1C34"
+    month: str = "2026-12"
+    period_start: str = ""
+    period_end: str = ""
+    data_stage: str = "BEFORE"
+
+
+class ReportTransitionReq(BaseModel):
+    target_status: str  # 'Review' | 'Approved' | 'Released'
+
+
+class SystemSettingReq(BaseModel):
+    evidence_max_bytes: Optional[int] = None
+    spc_method_version: Optional[str] = None
+
+
+def _build_report_snapshot_and_blobs(conn, rep: dict) -> dict:
+    model, month = rep["model"], rep["month"]
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE model=? AND is_active=1 ORDER BY item_group, id", (model,)).fetchall()]
+    hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history WHERE model=?", (model,)).fetchall()]
+    meas = [dict(r) for r in conn.execute(
+        "SELECT * FROM measurements WHERE system_scope='customer' AND model=? AND substr(measure_date,1,7)=? AND COALESCE(is_deleted,0)=0 ORDER BY measure_date, id",
+        (model, month),
+    ).fetchall()]
+    dvs = [dict(r) for r in conn.execute("SELECT id, stage, version_number, status FROM monitoring_dataset_versions WHERE project_id=?", (rep["project_id"],)).fetchall()]
+
+    total = len(meas)
+    ok_c = sum(1 for r in meas if r["status"] == "OK")
+    warn_c = sum(1 for r in meas if r["status"] == "WARNING")
+    ng_c = sum(1 for r in meas if r["status"] == "NG")
+    ok_rate = round((ok_c / total) * 100, 2) if total else None
+
+    proc_summaries = []
+    for sp in specs:
+        p_rows = [r for r in meas if r["item"] == sp["item"] and r["process"] == sp["process"]]
+        spc_res = compute_spc_capability_and_stability(p_rows, sp, sp.get("unit", ""), sp.get("measure_machine", ""))
+        proc_summaries.append({
+            "item": sp["item"],
+            "process": sp["process"],
+            "total_records": spc_res["total_records"],
+            "ok_rate": spc_res["ok_rate"],
+            "ng_count": sum(1 for r in p_rows if r["status"] == "NG"),
+            "warning_count": sum(1 for r in p_rows if r["status"] == "WARNING"),
+            "cp": spc_res["cp"],
+            "cpk": spc_res["cpk"],
+            "pp": spc_res["pp"],
+            "ppk": spc_res["ppk"],
+            "stability_status": spc_res["stability_status"],
+            "capability_status": spc_res["capability_status"],
+        })
+
+    snapshot_obj = {
+        "spc_method_version": SPC_METHOD_VERSION,
+        "report_code": rep["report_code"],
+        "version_number": rep["version_number"],
+        "model": model,
+        "month": month,
+        "data_stage": rep["data_stage"],
+        "dataset_versions": dvs,
+        "kpi": {"total_records": total, "ok_count": ok_c, "warning_count": warn_c, "ng_count": ng_c, "ok_rate": ok_rate},
+        "processes": proc_summaries,
+    }
+    snap_json = json.dumps(snapshot_obj, sort_keys=True, ensure_ascii=False)
+    c_hash = hashlib.sha256(snap_json.encode("utf-8")).hexdigest()
+    snapshot_obj["content_hash_sha256"] = c_hash
+
+    y, m = map(int, month.split("-"))
+    days_in_month = calendar.monthrange(y, m)[1]
+    daily_limits_by_spec = {
+        (sp["item"], sp["process"]): {d: get_effective_spec(hist_rows, sp, f"{month}-{d:02d}") for d in range(1, days_in_month + 1)}
+        for sp in specs
+    }
+    excel_bytes = export_monitoring_excel(month, "ALL", specs, meas, daily_limits_by_spec=daily_limits_by_spec) if specs else b""
+    pdf_bytes = generate_customer_report_pdf(rep, snapshot_obj)
+    return {"snapshot_json": snap_json, "hash": c_hash, "excel_bytes": excel_bytes, "pdf_bytes": pdf_bytes, "snapshot_obj": snapshot_obj}
+
+
+@app.get("/api/reports")
+def list_customer_reports(model: Optional[str] = Query(None), user=Depends(get_current_user)):
+    conn = get_conn()
+    q = "SELECT * FROM customer_reports WHERE 1=1"
+    params: List[Any] = []
+    if model:
+        q += " AND model = ?"
+        params.append(model)
+    if user.get("role") == "customer_viewer":
+        acc = conn.execute("SELECT project_id FROM user_customer_access WHERE user_id=? AND can_view=1", (user["id"],)).fetchall()
+        proj_ids = [r["project_id"] if isinstance(r, dict) else r[0] for r in acc]
+        if not proj_ids:
+            conn.close()
+            return {"reports": []}
+        placeholders = ",".join("?" for _ in proj_ids)
+        q += f" AND status = 'Released' AND project_id IN ({placeholders})"
+        params.extend(proj_ids)
+    q += " ORDER BY id DESC"
+    rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+    conn.close()
+    return {"reports": rows}
+
+
+@app.post("/api/reports")
+def create_customer_report(req: CustomerReportReq, editor=Depends(require_spec_editor), request: Request = None):
+    conn = get_conn()
+    proj_id = _get_or_create_project(conn, req.model, req.project_id)
+    now = datetime.now().isoformat(timespec="seconds")
+    code = (req.report_code or "").strip() or f"RPT-{req.model}-{req.month.replace('-','')}-{uuid.uuid4().hex[:4].upper()}"
+    conn.execute(
+        """
+        INSERT INTO customer_reports
+        (report_code, version_number, project_id, title, model, month, period_start, period_end, data_stage, status, created_by, created_at, updated_at)
+        VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, ?, ?)
+        """,
+        (code, proj_id, req.title.strip(), req.model.strip(), req.month[:7], req.period_start, req.period_end, req.data_stage, editor["email"], now, now),
+    )
+    rid = conn.execute("SELECT MAX(id) AS mid FROM customer_reports").fetchone()["mid"]
+    log_audit(conn, editor, "CREATE", "CUSTOMER_REPORT", f"{code} v1", "", f"status=Draft, title={req.title}", "Tạo báo cáo khách hàng", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": rid, "report_code": code, "status": "Draft"}
+
+
+@app.put("/api/reports/{rid}")
+def update_customer_report(rid: int, req: CustomerReportReq, editor=Depends(require_spec_editor), request: Request = None):
+    conn = get_conn()
+    old = conn.execute("SELECT * FROM customer_reports WHERE id=?", (rid,)).fetchone()
+    if not old:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo.")
+    old = dict(old)
+    if old["status"] == "Released":
+        conn.close()
+        raise HTTPException(status_code=403, detail="Báo cáo đã Released là bất biến, không thể chỉnh sửa. Vui lòng tạo phiên bản mới.")
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        "UPDATE customer_reports SET title=?, model=?, month=?, period_start=?, period_end=?, data_stage=?, updated_at=? WHERE id=?",
+        (req.title.strip(), req.model.strip(), req.month[:7], req.period_start, req.period_end, req.data_stage, now, rid),
+    )
+    log_audit(conn, editor, "UPDATE", "CUSTOMER_REPORT", f"{old['report_code']} v{old['version_number']}", old["title"], req.title, "Cập nhật báo cáo", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.delete("/api/reports/{rid}")
+def delete_customer_report(rid: int, editor=Depends(require_spec_editor), request: Request = None):
+    conn = get_conn()
+    old = conn.execute("SELECT * FROM customer_reports WHERE id=?", (rid,)).fetchone()
+    if not old:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo.")
+    old = dict(old)
+    if old["status"] == "Released":
+        conn.close()
+        raise HTTPException(status_code=403, detail="Báo cáo đã Released là bất biến, không thể xóa.")
+    conn.execute("DELETE FROM customer_reports WHERE id=?", (rid,))
+    log_audit(conn, editor, "DELETE", "CUSTOMER_REPORT", f"{old['report_code']} v{old['version_number']}", old["status"], "DELETED", "Xóa báo cáo Draft/Review", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.post("/api/reports/{rid}/transition")
+def transition_customer_report(rid: int, req: ReportTransitionReq, editor=Depends(require_spec_editor), request: Request = None):
+    valid_transitions = {"Draft": "Review", "Review": "Approved", "Approved": "Released"}
+    conn = get_conn()
+    rep = conn.execute("SELECT * FROM customer_reports WHERE id=?", (rid,)).fetchone()
+    if not rep:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo.")
+    rep = dict(rep)
+    if rep["status"] == "Released":
+        conn.close()
+        raise HTTPException(status_code=403, detail="Báo cáo đã Released không thể chuyển trạng thái.")
+    if valid_transitions.get(rep["status"]) != req.target_status:
+        conn.close()
+        raise HTTPException(status_code=400, detail=f"Không thể chuyển từ {rep['status']} sang {req.target_status} (luồng chuẩn: Draft -> Review -> Approved -> Released).")
+
+    now = datetime.now().isoformat(timespec="seconds")
+    if req.target_status == "Review":
+        conn.execute("UPDATE customer_reports SET status='Review', reviewed_by=?, updated_at=? WHERE id=?", (editor["email"], now, rid))
+    elif req.target_status == "Approved":
+        conn.execute("UPDATE customer_reports SET status='Approved', approved_by=?, updated_at=? WHERE id=?", (editor["email"], now, rid))
+    elif req.target_status == "Released":
+        rep["status"] = "Released"
+        rep["released_at"] = now
+        rep["released_by"] = editor["email"]
+        built = _build_report_snapshot_and_blobs(conn, rep)
+        import sqlite3 as _sq
+        ex_blob = built["excel_bytes"] if conn.is_pg else _sq.Binary(built["excel_bytes"])
+        pd_blob = built["pdf_bytes"] if conn.is_pg else _sq.Binary(built["pdf_bytes"])
+        conn.execute(
+            "INSERT INTO report_data_snapshots (report_id, snapshot_json, content_hash_sha256, excel_blob, pdf_blob, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (rid, built["snapshot_json"], built["hash"], ex_blob, pd_blob, now),
+        )
+        conn.execute(
+            "UPDATE customer_reports SET status='Released', released_by=?, released_at=?, updated_at=? WHERE id=?",
+            (editor["email"], now, now, rid),
+        )
+    log_audit(conn, editor, "TRANSITION", "CUSTOMER_REPORT", f"{rep['report_code']} v{rep['version_number']}", rep["status"], req.target_status, f"Chuyển trạng thái sang {req.target_status}", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "status": req.target_status}
+
+
+@app.post("/api/reports/{rid}/new-version")
+def create_report_new_version(rid: int, editor=Depends(require_spec_editor), request: Request = None):
+    conn = get_conn()
+    rep = conn.execute("SELECT * FROM customer_reports WHERE id=?", (rid,)).fetchone()
+    if not rep:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo.")
+    rep = dict(rep)
+    mv = conn.execute("SELECT MAX(version_number) AS mv FROM customer_reports WHERE report_code=?", (rep["report_code"],)).fetchone()["mv"]
+    next_v = int(mv or 1) + 1
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        """
+        INSERT INTO customer_reports
+        (report_code, version_number, project_id, title, model, month, period_start, period_end, data_stage, status, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, ?, ?)
+        """,
+        (rep["report_code"], next_v, rep["project_id"], rep["title"], rep["model"], rep["month"], rep["period_start"], rep["period_end"], rep["data_stage"], editor["email"], now, now),
+    )
+    new_id = conn.execute("SELECT MAX(id) AS mid FROM customer_reports").fetchone()["mid"]
+    log_audit(conn, editor, "NEW_VERSION", "CUSTOMER_REPORT", f"{rep['report_code']} v{next_v}", f"v{rep['version_number']}", f"v{next_v} (Draft)", "Tạo phiên bản báo cáo mới", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": new_id, "version_number": next_v}
+
+
+@app.get("/api/reports/{rid}/download")
+def download_customer_report(rid: int, fmt: str = Query("pdf"), user=Depends(get_current_user)):
+    conn = get_conn()
+    rep = conn.execute("SELECT * FROM customer_reports WHERE id=?", (rid,)).fetchone()
+    if not rep:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo.")
+    rep = dict(rep)
+    if user.get("role") == "customer_viewer":
+        if rep["status"] != "Released":
+            conn.close()
+            raise HTTPException(status_code=403, detail="Customer Viewer chỉ được tải báo cáo đã Released.")
+        acc = conn.execute("SELECT 1 FROM user_customer_access WHERE user_id=? AND project_id=? AND can_view=1", (user["id"], rep["project_id"])).fetchone()
+        if not acc:
+            conn.close()
+            raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập dự án khách hàng này.")
+
+    snap = conn.execute("SELECT * FROM report_data_snapshots WHERE report_id=?", (rid,)).fetchone()
+    if snap:
+        snap = dict(snap)
+        conn.close()
+        if fmt.lower() == "xlsx":
+            blob = bytes(snap["excel_blob"] or b"")
+            return StreamingResponse(iter([blob]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                     headers={"Content-Disposition": f'attachment; filename="{rep["report_code"]}_v{rep["version_number"]}.xlsx"'})
+        blob = bytes(snap["pdf_blob"] or b"")
+        return StreamingResponse(iter([blob]), media_type="application/pdf",
+                                 headers={"Content-Disposition": f'attachment; filename="{rep["report_code"]}_v{rep["version_number"]}.pdf"'})
+
+    built = _build_report_snapshot_and_blobs(conn, rep)
+    conn.close()
+    if fmt.lower() == "xlsx":
+        return StreamingResponse(iter([built["excel_bytes"]]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                 headers={"Content-Disposition": f'attachment; filename="{rep["report_code"]}_v{rep["version_number"]}_DRAFT.xlsx"'})
+    return StreamingResponse(iter([built["pdf_bytes"]]), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{rep["report_code"]}_v{rep["version_number"]}_DRAFT.pdf"'})
+
+
+@app.get("/api/system/settings")
+def get_system_settings(admin=Depends(require_admin)):
+    conn = get_conn()
+    rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM system_settings").fetchall()}
+    conn.close()
+    return {"settings": rows, "db_status": get_db_status()}
+
+
+@app.put("/api/system/settings")
+def update_system_settings(req: SystemSettingReq, admin=Depends(require_admin), request: Request = None):
+    global EVIDENCE_MAX_BYTES
+    conn = get_conn()
+    now = datetime.now().isoformat(timespec="seconds")
+    if req.evidence_max_bytes is not None:
+        if req.evidence_max_bytes < 102400 or req.evidence_max_bytes > 52428800:
+            conn.close()
+            raise HTTPException(status_code=400, detail="evidence_max_bytes phải từ 100KB đến 50MB.")
+        EVIDENCE_MAX_BYTES = int(req.evidence_max_bytes)
+        conn.execute("UPDATE system_settings SET value=?, updated_by=?, updated_at=? WHERE key='evidence_max_bytes'", (str(EVIDENCE_MAX_BYTES), admin["email"], now))
+    if req.spc_method_version is not None:
+        conn.execute("UPDATE system_settings SET value=?, updated_by=?, updated_at=? WHERE key='spc_method_version'", (req.spc_method_version.strip(), admin["email"], now))
+    log_audit(conn, admin, "UPDATE", "SYSTEM_SETTINGS", "settings", "", f"max_bytes={req.evidence_max_bytes}", "Cập nhật cấu hình hệ thống", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True}

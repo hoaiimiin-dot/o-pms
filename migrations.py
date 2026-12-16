@@ -490,12 +490,67 @@ def _m005_up(conn):
     """)
 
 
+def _m006_up(conn):
+    pk = "SERIAL PRIMARY KEY" if conn.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    blob_type = "BYTEA" if conn.is_pg else "BLOB"
+
+    conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS customer_reports (
+        id {pk},
+        report_code TEXT NOT NULL,
+        version_number INTEGER NOT NULL DEFAULT 1,
+        project_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        model TEXT NOT NULL,
+        month TEXT NOT NULL,
+        period_start TEXT DEFAULT '',
+        period_end TEXT DEFAULT '',
+        data_stage TEXT NOT NULL DEFAULT 'BEFORE',
+        status TEXT NOT NULL DEFAULT 'Draft',
+        created_by TEXT NOT NULL,
+        reviewed_by TEXT DEFAULT '',
+        approved_by TEXT DEFAULT '',
+        released_by TEXT DEFAULT '',
+        released_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(report_code, version_number)
+    )
+    """)
+
+    conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS report_data_snapshots (
+        id {pk},
+        report_id INTEGER UNIQUE NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        content_hash_sha256 TEXT NOT NULL,
+        excel_blob {blob_type},
+        pdf_blob {blob_type},
+        created_at TEXT NOT NULL
+    )
+    """)
+
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS system_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_by TEXT DEFAULT '',
+        updated_at TEXT DEFAULT ''
+    )
+    """)
+    now = datetime.now().isoformat(timespec="seconds")
+    for k, v in [("evidence_max_bytes", "5242880"), ("spc_method_version", "O-PMS-SPC-v2.0")]:
+        if not conn.execute("SELECT key FROM system_settings WHERE key=?", (k,)).fetchone():
+            conn.execute("INSERT INTO system_settings (key, value, updated_by, updated_at) VALUES (?, ?, 'system', ?)", (k, v, now))
+
+
 MIGRATIONS = [
     ("001", "decimal_samples_and_snapshots", _m001_up),
     ("002", "spec_and_control_limit_history", _m002_up),
     ("003", "monitoring_db_and_transfer", _m003_up),
     ("004", "production_plans_rbac_audit", _m004_up),
     ("005", "phase3_4_import_improvement", _m005_up),
+    ("006", "customer_reports_and_settings", _m006_up),
 ]
 
 
@@ -525,8 +580,12 @@ def run_migrations(conn) -> List[str]:
 
 
 def rollback_migration(conn, version: str):
-    """Rollback helper for versioned migrations (005 -> 004 -> 003 -> 002)."""
-    if version == "005":
+    """Rollback helper for versioned migrations (006 -> 005 -> 004 -> 003 -> 002)."""
+    if version == "006":
+        conn.execute("DROP TABLE IF EXISTS system_settings")
+        conn.execute("DROP TABLE IF EXISTS report_data_snapshots")
+        conn.execute("DROP TABLE IF EXISTS customer_reports")
+    elif version == "005":
         conn.execute("DROP TABLE IF EXISTS improvement_evidences")
         conn.execute("DROP TABLE IF EXISTS improvement_projects")
         conn.execute("DROP TABLE IF EXISTS monitoring_import_batches")

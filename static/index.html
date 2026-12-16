@@ -126,6 +126,21 @@
             <span class="sb-text" data-i18n="nav_entry">Nhập liệu & Import</span>
           </button>
 
+          <button onclick="switchTab('improvements')" id="nav-improvements" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+            <span class="sb-text" data-i18n="nav_improvements">Improvement</span>
+          </button>
+
+          <button onclick="switchTab('spc')" id="nav-spc" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+            <span class="sb-text" data-i18n="nav_spc">SPC Analysis</span>
+          </button>
+
+          <button onclick="switchTab('reports')" id="nav-reports" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <span class="sb-text" data-i18n="nav_reports">Customer Report</span>
+          </button>
+
           <button onclick="switchTab('specs')" id="nav-specs" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
             <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
             <span class="sb-text" data-i18n="nav_specs">Spec & Lịch sử</span>
@@ -134,6 +149,11 @@
           <button onclick="switchTab('users')" id="nav-users" class="nav-btn hidden w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
             <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
             <span class="sb-text" data-i18n="nav_users">Người dùng</span>
+          </button>
+
+          <button onclick="switchTab('settings')" id="nav-settings" class="nav-btn hidden w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/></svg>
+            <span class="sb-text" data-i18n="nav_settings">System Settings</span>
           </button>
         </nav>
       </div>
@@ -561,6 +581,71 @@
           </div>
         </section>
 
+        <!-- TAB 7: IMPROVEMENT MANAGEMENT -->
+        <section id="tab-improvements" class="hidden tab-pane space-y-5">
+          <div class="p-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 class="font-bold text-slate-800 text-sm" data-i18n="imp_title">Quản lý Dự án Cải tiến (Improvement & Evidences)</h2>
+            <button onclick="createQuickImprovement()" class="px-3.5 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl">+ Improvement</button>
+          </div>
+          <div class="p-card overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs text-left">
+                <thead class="bg-slate-50 text-slate-600"><tr><th class="p-2.5">Code</th><th class="p-2.5">Project</th><th class="p-2.5">Model / Process</th><th class="p-2.5">Owner</th><th class="p-2.5">Status</th><th class="p-2.5">Verification</th><th class="p-2.5">Action</th></tr></thead>
+                <tbody id="imp-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 8: SPC ANALYSIS (CAPABILITY, STABILITY, BOX PLOT, BEFORE/AFTER) -->
+        <section id="tab-spc" class="hidden tab-pane space-y-5">
+          <div class="p-card p-4 grid grid-cols-2 sm:grid-cols-5 gap-3 items-end text-xs">
+            <div><label class="block text-slate-500 mb-1">Month</label><input id="spc-month" type="month" onchange="loadSpcAnalysis()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white" /></div>
+            <div><label class="block text-slate-500 mb-1">Model</label><select id="spc-model" onchange="loadSpcAnalysis()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"></select></div>
+            <div><label class="block text-slate-500 mb-1">Item</label><select id="spc-item" onchange="syncProcessOptions('spc-item', 'spc-process', loadSpcAnalysis)" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"></select></div>
+            <div><label class="block text-slate-500 mb-1">Process</label><select id="spc-process" onchange="loadSpcAnalysis()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"></select></div>
+            <div class="text-right"><span id="spc-method-lbl" class="text-[10px] text-slate-400"></span></div>
+          </div>
+          <div class="grid grid-cols-2 md:grid-cols-6 gap-3">
+            <div class="p-card p-3.5 border-l-4 border-l-[#4F46E5]"><div class="text-xs text-slate-500">Cp / Cpk</div><div id="spc-cpk" class="text-lg font-bold text-[#4F46E5] mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#8B5CF6]"><div class="text-xs text-slate-500">Pp / Ppk</div><div id="spc-ppk" class="text-lg font-bold text-[#8B5CF6] mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#10B981]"><div class="text-xs text-slate-500">Stability</div><div id="spc-stab" class="text-sm font-bold text-slate-800 mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-slate-400"><div class="text-xs text-slate-500">Capability</div><div id="spc-cap-st" class="text-sm font-bold text-slate-800 mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#F59E0B]"><div class="text-xs text-slate-500">BoxPlot (Tukey)</div><div id="spc-bp" class="text-xs font-semibold text-slate-700 mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#0D9488]"><div class="text-xs text-slate-500">Before → After</div><div id="spc-ba" class="text-xs font-semibold text-slate-700 mt-1">-</div></div>
+          </div>
+          <div id="spc-violations-box" class="p-card p-4 space-y-1.5 text-xs"></div>
+        </section>
+
+        <!-- TAB 9: CUSTOMER REPORT MANAGEMENT -->
+        <section id="tab-reports" class="hidden tab-pane space-y-5">
+          <div class="p-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 class="font-bold text-slate-800 text-sm" data-i18n="rep_title">Báo cáo Khách hàng (Customer Report Workflow & Immutability)</h2>
+            <button onclick="createQuickReport()" class="px-3.5 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl">+ New Report</button>
+          </div>
+          <div class="p-card overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs text-left">
+                <thead class="bg-slate-50 text-slate-600"><tr><th class="p-2.5">Code</th><th class="p-2.5">Ver</th><th class="p-2.5">Title</th><th class="p-2.5">Model / Month</th><th class="p-2.5">Status</th><th class="p-2.5">Released At</th><th class="p-2.5">Actions</th></tr></thead>
+                <tbody id="rep-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 10: SYSTEM SETTINGS (ADMIN ONLY) -->
+        <section id="tab-settings" class="hidden tab-pane space-y-5">
+          <div class="p-card p-5 max-w-xl space-y-4 text-xs">
+            <h2 class="font-bold text-slate-800 text-sm" data-i18n="set_title">Cấu hình Hệ thống (Admin Only)</h2>
+            <div id="set-db-info" class="p-3 rounded-xl bg-slate-50 border border-[#E2E8F0]"></div>
+            <form onsubmit="saveSystemSettings(event)" class="space-y-3">
+              <div><label class="font-medium text-slate-600">Max Evidence Size (Bytes)</label><input id="set-ev-max" type="number" class="w-full mt-1 px-3 py-1.5 border rounded-xl" /></div>
+              <div><label class="font-medium text-slate-600">SPC Method Version</label><input id="set-spc-ver" class="w-full mt-1 px-3 py-1.5 border rounded-xl" /></div>
+              <button type="submit" class="px-4 py-2 bg-[#4F46E5] text-white font-semibold rounded-xl">Save Settings</button>
+            </form>
+          </div>
+        </section>
+
       </main>
     </div>
   </div>
@@ -874,7 +959,9 @@ const I18N = {
     leg_plan_match: "MATCH (Đúng kế hoạch)", leg_plan_missing: "MISSING_DATA (Thiếu Check theo Plan)", leg_plan_unplanned: "UNPLANNED_CHECK (Check ngoài kế hoạch)", leg_plan_off: "PLANNED_OFF (Nghỉ theo Plan)",
     plan_grid_title: "Ma trận lập Kế hoạch hoạt động (Quick Grid)", plan_dl_tpl: "↓ Mẫu Plan", plan_export: "↓ Xuất Plan", plan_import: "↑ Import Plan",
     plan_from: "Từ ngày", plan_to: "Đến ngày", plan_note_lbl: "Ghi chú", plan_select_all: "Chọn tất cả", plan_clear_all: "Bỏ chọn tất cả", plan_save_btn: "Lưu Plan",
-    plan_copy_title: "Copy Plan từ ngày / tuần trước", plan_copy_btn: "Copy Plan", plan_alerts_title: "Cảnh báo thiếu dữ liệu theo Plan"
+    plan_copy_title: "Copy Plan từ ngày / tuần trước", plan_copy_btn: "Copy Plan", plan_alerts_title: "Cảnh báo thiếu dữ liệu theo Plan",
+    nav_improvements: "Cải tiến (8D)", nav_spc: "Phân tích SPC", nav_reports: "Báo cáo Khách hàng", nav_settings: "Cài đặt Hệ thống",
+    imp_title: "Quản lý Dự án Cải tiến (Improvement & Evidences)", rep_title: "Báo cáo Khách hàng (Draft → Released)", set_title: "Cấu hình Hệ thống (Chỉ Admin)"
   },
   en: {
     app_title: "O-PMS Monitoring System", app_subtitle: "Optrontec Vina PQC & SPC Management",
@@ -900,7 +987,9 @@ const I18N = {
     leg_plan_match: "MATCH (On Plan)", leg_plan_missing: "MISSING_DATA (Missing Check)", leg_plan_unplanned: "UNPLANNED_CHECK (Unplanned)", leg_plan_off: "PLANNED_OFF (Planned Off)",
     plan_grid_title: "Daily Production Plan Matrix (Quick Grid)", plan_dl_tpl: "↓ Plan Template", plan_export: "↓ Export Plan", plan_import: "↑ Import Plan",
     plan_from: "From Date", plan_to: "To Date", plan_note_lbl: "Note", plan_select_all: "Select All", plan_clear_all: "Clear All", plan_save_btn: "Save Plan",
-    plan_copy_title: "Copy Plan from Previous Day / Week", plan_copy_btn: "Copy Plan", plan_alerts_title: "Missing Check Alerts (By Plan)"
+    plan_copy_title: "Copy Plan from Previous Day / Week", plan_copy_btn: "Copy Plan", plan_alerts_title: "Missing Check Alerts (By Plan)",
+    nav_improvements: "Improvements", nav_spc: "SPC Analysis", nav_reports: "Customer Report", nav_settings: "System Settings",
+    imp_title: "Improvement Projects & Evidences", rep_title: "Customer Report Workflow (Draft → Released)", set_title: "System Settings (Admin Only)"
   },
   ko: {
     app_title: "O-PMS 모니터링 시스템", app_subtitle: "옵트론텍 비나 PQC & SPC 공정관리",
@@ -926,7 +1015,9 @@ const I18N = {
     leg_plan_match: "MATCH (계획 일치)", leg_plan_missing: "MISSING_DATA (계획 대비 미입력)", leg_plan_unplanned: "UNPLANNED_CHECK (계획 외 입력)", leg_plan_off: "PLANNED_OFF (계획 휴무)",
     plan_grid_title: "일일 가동 계획 매트릭스 (Quick Grid)", plan_dl_tpl: "↓ Plan 양식", plan_export: "↓ Plan 내보내기", plan_import: "↑ Plan 업로드",
     plan_from: "시작일", plan_to: "종료일", plan_note_lbl: "비고", plan_select_all: "전체 선택", plan_clear_all: "전체 해제", plan_save_btn: "Plan 저장",
-    plan_copy_title: "이전 일/주 Plan 복사", plan_copy_btn: "Plan 복사", plan_alerts_title: "Plan 대비 PQC 미입력 경고"
+    plan_copy_title: "이전 일/주 Plan 복사", plan_copy_btn: "Plan 복사", plan_alerts_title: "Plan 대비 PQC 미입력 경고",
+    nav_improvements: "개선 관리 (8D)", nav_spc: "SPC 통계 분석", nav_reports: "고객 보고서", nav_settings: "시스템 설정",
+    imp_title: "개선 프로젝트 및 증빙 관리", rep_title: "고객 보고서 워크플로우 (Draft → Released)", set_title: "시스템 설정 (관리자 전용)"
   }
 };
 
@@ -1041,10 +1132,15 @@ async function checkSession() {
 }
 
 function switchTab(tab) {
-  const titleMap = { overview: "nav_dashboard", daily: "nav_daily", checklist: "nav_checklist", entry: "nav_entry", specs: "nav_specs", users: "nav_users" };
+  const titleMap = {
+    overview: "nav_dashboard", daily: "nav_daily", checklist: "nav_checklist", entry: "nav_entry",
+    specs: "nav_specs", users: "nav_users", improvements: "nav_improvements", spc: "nav_spc",
+    reports: "nav_reports", settings: "nav_settings"
+  };
   document.getElementById("header-page-title").textContent = t(titleMap[tab] || "nav_dashboard");
-  ["overview", "daily", "checklist", "entry", "specs", "users"].forEach(tName => {
-    document.getElementById(`tab-${tName}`).classList.toggle("hidden", tName !== tab);
+  ["overview", "daily", "checklist", "entry", "specs", "users", "improvements", "spc", "reports", "settings"].forEach(tName => {
+    const pane = document.getElementById(`tab-${tName}`);
+    if (pane) pane.classList.toggle("hidden", tName !== tab);
     const btn = document.getElementById(`nav-${tName}`);
     if (btn) btn.className = tName === tab ? "nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold bg-[#EEF2FF] text-[#4F46E5] border border-indigo-200/70 transition" : "nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition";
   });
@@ -1053,6 +1149,10 @@ function switchTab(tab) {
   if (tab === "checklist") loadChecklist();
   if (tab === "specs") { loadSpecs(); if (currentUser?.role === "admin") loadAuditLogs(); }
   if (tab === "users") loadUsers();
+  if (tab === "improvements") loadImprovements();
+  if (tab === "spc") loadSpcAnalysis();
+  if (tab === "reports") loadCustomerReports();
+  if (tab === "settings") loadSystemSettings();
 }
 
 async function enterApp() {
@@ -1063,7 +1163,8 @@ async function enterApp() {
 
   const isAdmin = currentUser.role === "admin";
   document.getElementById("nav-users").classList.toggle("hidden", !isAdmin);
-  document.getElementById("btn-add-spec").classList.toggle("hidden", !isAdmin);
+  document.getElementById("nav-settings").classList.toggle("hidden", !isAdmin);
+  document.getElementById("btn-add-spec").classList.toggle("hidden", !["admin", "qa_manager"].includes(currentUser.role));
   document.getElementById("btn-transfer-sidebar").classList.toggle("hidden", !isAdmin);
   document.getElementById("audit-log-card").classList.toggle("hidden", !isAdmin);
   document.querySelectorAll(".admin-col").forEach(el => el.classList.toggle("hidden", !isAdmin));
@@ -1089,6 +1190,7 @@ async function enterApp() {
 
   document.getElementById("dash-month").value = "2026-12";
   document.getElementById("chk-month").value = "2026-12";
+  document.getElementById("spc-month").value = "2026-12";
   document.getElementById("ov-ref-month").value = "2026-12";
   document.getElementById("ov-ref-date").value = "2026-12-14";
   document.getElementById("tr-month").value = "2026-12";
@@ -1125,7 +1227,7 @@ async function loadSpecs() {
   const groups = [...new Set(allSpecs.map(s => s.item_group))];
   const items = [...new Set(allSpecs.map(s => s.item))];
 
-  ["dash-model", "ov-model", "tr-model", "chk-model", "plan-model"].forEach(id => {
+  ["dash-model", "ov-model", "tr-model", "chk-model", "plan-model", "spc-model", "imp-mon-model"].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     const cur = el.value || models[0] || "SO1C34";
@@ -1147,6 +1249,7 @@ async function loadSpecs() {
   populateItemSelect("dash-item", "dash-process");
   populateItemSelect("ent-item", "ent-process");
   populateItemSelect("em-item", "em-process");
+  populateItemSelect("spc-item", "spc-process");
   onEntryProcessChange();
 
   document.getElementById("chk-item").innerHTML = `<option value="">All Items</option>` + items.map(i => `<option value="${i}">${i}</option>`).join("");
@@ -2065,6 +2168,129 @@ async function saveUser(e) {
   } catch (err) { alert(err.message); }
 }
 async function deleteUser(id, email) { if (confirm(`Delete ${email}?`)) { await api(`/api/users/${id}`, { method: "DELETE" }); loadUsers(); } }
+
+// ---------- IMPROVEMENTS, SPC ANALYSIS, CUSTOMER REPORTS, SETTINGS ----------
+async function loadImprovements() {
+  const data = await api("/api/improvements");
+  document.getElementById("imp-tbody").innerHTML = (data.improvements || []).map(x => `
+    <tr class="hover:bg-slate-50">
+      <td class="p-2.5 font-mono font-semibold">${x.improvement_code}</td>
+      <td class="p-2.5 font-medium text-slate-800">${x.project_name}</td>
+      <td class="p-2.5">${x.model} / ${x.process} (${x.item})</td>
+      <td class="p-2.5">${x.owner || '-'}</td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-[#EEF2FF] text-[#4F46E5] font-semibold">${x.status}</span></td>
+      <td class="p-2.5 text-slate-600">${x.verification_result || '-'}</td>
+      <td class="p-2.5 whitespace-nowrap space-x-2">
+        ${x.status !== 'Closed' ? `<button onclick="verifyImprovement(${x.id}, '${x.project_name}', '${x.model}', '${x.item}', '${x.process}')" class="text-[#10B981] hover:underline font-semibold">Verify</button>` : ''}
+      </td>
+    </tr>`).join("");
+}
+async function createQuickImprovement() {
+  const name = prompt("Tên dự án cải tiến:");
+  if (!name) return;
+  const proc = document.getElementById("dash-process")?.value || "FPCB";
+  const item = document.getElementById("dash-item")?.value || "Bond Weight";
+  const model = document.getElementById("dash-model")?.value || "SO1C34";
+  try {
+    await api("/api/improvements", { method: "POST", body: JSON.stringify({ project_name: name, model, item, process: proc, status: "Open" }) });
+    loadImprovements();
+  } catch (err) { alert(err.message); }
+}
+async function verifyImprovement(id, name, model, item, process) {
+  const resTxt = prompt(`Kết quả Verification cho "${name}":`);
+  if (!resTxt) return;
+  try {
+    await api(`/api/improvements/${id}`, { method: "PUT", body: JSON.stringify({ project_name: name, model, item, process, status: "Verified", verification_result: resTxt }) });
+    loadImprovements();
+  } catch (err) { alert(err.message); }
+}
+
+async function loadSpcAnalysis() {
+  const month = document.getElementById("spc-month").value;
+  const model = document.getElementById("spc-model").value;
+  const item = document.getElementById("spc-item").value;
+  const process = document.getElementById("spc-process").value;
+  if (!model || !item || !process) return;
+  const qs = new URLSearchParams({ scope: currentScope, model, item, process });
+  if (month) qs.set("month", month);
+  const d = await api(`/api/spc/analysis?${qs.toString()}`);
+  document.getElementById("spc-method-lbl").textContent = d.method_version || "";
+  document.getElementById("spc-cpk").textContent = `${d.cp ?? '-'} / ${d.cpk ?? '-'}`;
+  document.getElementById("spc-ppk").textContent = `${d.pp ?? '-'} / ${d.ppk ?? '-'}`;
+  document.getElementById("spc-stab").textContent = d.stability_status;
+  document.getElementById("spc-cap-st").textContent = d.capability_status;
+  const bp = d.boxplot || {};
+  document.getElementById("spc-bp").textContent = bp.q1 !== undefined ? `Q1=${bp.q1} | Med=${bp.median} | Q3=${bp.q3} | Out=${(bp.outliers||[]).length}` : (bp.data_status || "-");
+  const cmp = await api(`/api/spc/compare?model=${encodeURIComponent(model)}&item=${encodeURIComponent(item)}&process=${encodeURIComponent(process)}&month=${encodeURIComponent(month)}`);
+  document.getElementById("spc-ba").textContent = `NG: ${cmp.before.ng_rate ?? '-'}% → ${cmp.after.ng_rate ?? '-'}% | ΔCpk: ${cmp.cpk_absolute_improvement ?? '-'}`;
+  document.getElementById("spc-violations-box").innerHTML = (d.stability_violations || []).length
+    ? d.stability_violations.map(v => `<div class="p-2 rounded-lg bg-[#FFFBEB] text-[#B45309] border border-amber-200">${v}</div>`).join("")
+    : `<div class="text-[#10B981] font-semibold">Quy trình ổn định (No Nelson Rule 1–3 violations).</div>`;
+}
+
+async function loadCustomerReports() {
+  const data = await api("/api/reports");
+  document.getElementById("rep-tbody").innerHTML = (data.reports || []).map(r => {
+    const nextMap = { Draft: "Review", Review: "Approved", Approved: "Released" };
+    const nxt = nextMap[r.status];
+    return `<tr class="hover:bg-slate-50">
+      <td class="p-2.5 font-mono font-semibold">${r.report_code}</td>
+      <td class="p-2.5">v${r.version_number}</td>
+      <td class="p-2.5 font-medium text-slate-800">${r.title}</td>
+      <td class="p-2.5">${r.model} / ${r.month}</td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded font-semibold ${r.status === 'Released' ? 'bg-[#ECFDF5] text-[#10B981]' : 'bg-[#EEF2FF] text-[#4F46E5]'}">${r.status}</span></td>
+      <td class="p-2.5 text-slate-500">${r.released_at || '-'}</td>
+      <td class="p-2.5 space-x-2 whitespace-nowrap">
+        ${nxt && currentUser?.role !== 'customer_viewer' ? `<button onclick="transitionReport(${r.id}, '${nxt}')" class="text-[#4F46E5] hover:underline font-semibold">→ ${nxt}</button>` : ''}
+        ${r.status === 'Released' && currentUser?.role !== 'customer_viewer' ? `<button onclick="newVersionReport(${r.id})" class="text-slate-600 hover:underline">+ New Ver</button>` : ''}
+        <a href="/api/reports/${r.id}/download?fmt=xlsx" class="text-[#10B981] hover:underline font-semibold">Excel</a>
+        <a href="/api/reports/${r.id}/download?fmt=pdf" class="text-[#F43F5E] hover:underline font-semibold">PDF</a>
+      </td>
+    </tr>`;
+  }).join("");
+}
+async function createQuickReport() {
+  const title = prompt("Tiêu đề Báo cáo Khách hàng:", "Monthly PQC & SPC Report");
+  if (!title) return;
+  const model = document.getElementById("dash-model")?.value || "SO1C34";
+  const month = document.getElementById("dash-month")?.value || "2026-12";
+  try {
+    await api("/api/reports", { method: "POST", body: JSON.stringify({ title, model, month, data_stage: "BEFORE" }) });
+    loadCustomerReports();
+  } catch (err) { alert(err.message); }
+}
+async function transitionReport(id, target) {
+  if (!confirm(`Chuyển trạng thái báo cáo sang ${target}?`)) return;
+  try {
+    await api(`/api/reports/${id}/transition`, { method: "POST", body: JSON.stringify({ target_status: target }) });
+    loadCustomerReports();
+  } catch (err) { alert(err.message); }
+}
+async function newVersionReport(id) {
+  try {
+    await api(`/api/reports/${id}/new-version`, { method: "POST" });
+    loadCustomerReports();
+  } catch (err) { alert(err.message); }
+}
+
+async function loadSystemSettings() {
+  const data = await api("/api/system/settings");
+  const st = data.settings || {};
+  document.getElementById("set-ev-max").value = st.evidence_max_bytes || "5242880";
+  document.getElementById("set-spc-ver").value = st.spc_method_version || "O-PMS-SPC-v2.0";
+  const db = data.db_status || {};
+  document.getElementById("set-db-info").textContent = `Database: ${db.db_type} | Environment: ${db.env || 'development'}`;
+}
+async function saveSystemSettings(e) {
+  e.preventDefault();
+  try {
+    await api("/api/system/settings", { method: "PUT", body: JSON.stringify({
+      evidence_max_bytes: parseInt(document.getElementById("set-ev-max").value),
+      spc_method_version: document.getElementById("set-spc-ver").value,
+    })});
+    alert("Đã lưu cấu hình hệ thống!");
+  } catch (err) { alert(err.message); }
+}
 
 checkSession();
 </script>

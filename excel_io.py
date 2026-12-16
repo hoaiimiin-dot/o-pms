@@ -579,7 +579,7 @@ def export_monitoring_excel(
                 c_lv.number_format = "0.000"
             limit_rows.append((lr, l_color, l_dash))
 
-        # 6. Embedded Native Excel LineChart (Header area H2:AL10)
+        # 6. Embedded Native Excel LineChart (Header area H2:AL10) with true Step-Line support
         chart = LineChart()
         chart.title = f"{sp['item'].upper()} - {sp['process']}"
         chart.style = 10
@@ -588,14 +588,60 @@ def export_monitoring_excel(
         chart.height = 5.0
         chart.width = 24.0
 
-        cats = Reference(ws, min_col=day_start_col, max_col=day_end_col, min_row=18)
-        for stat_r in (13, 14, 15):  # Min (D), Max (D), X (D)
-            data_ref = Reference(ws, min_col=day_start_col - 1, max_col=day_end_col, min_row=stat_r)
-            chart.add_data(data_ref, from_rows=True, titles_from_data=True)
-        for lr, _, _ in limit_rows:
-            l_ref = Reference(ws, min_col=day_start_col - 1, max_col=day_end_col, min_row=lr)
-            chart.add_data(l_ref, from_rows=True, titles_from_data=True)
-        chart.set_categories(cats)
+        # Check if any limit changes mid-month; if so, generate perpendicular step-line transition points
+        step_points = []  # list of (label, col_i_or_None, d_val)
+        prev_lims = None
+        has_step = False
+        for d in range(1, days_in_month + 1):
+            cur_lims = tuple(proc_dlims.get(d, {}).get(lk, sp.get(lk)) for _, lk, _, _ in limit_defs)
+            if prev_lims is not None and cur_lims != prev_lims:
+                has_step = True
+                step_points.append((f"{d}-step", None, prev_lims))
+            step_points.append((f"{d}-{month_abbr}", day_start_col + d - 1, cur_lims))
+            prev_lims = cur_lims
+
+        if has_step and limit_defs:
+            # Build Step-Line helper block below limit_rows (hidden rows)
+            helper_cat_r = limit_start_row + len(limit_defs) + 2
+            helper_min_r = helper_cat_r + 1
+            helper_max_r = helper_cat_r + 2
+            helper_avg_r = helper_cat_r + 3
+            ws.cell(helper_min_r, 7, "Min (D)")
+            ws.cell(helper_max_r, 7, "Max (D)")
+            ws.cell(helper_avg_r, 7, "X (D)")
+            for l_i, (l_name, _, _, _) in enumerate(limit_defs):
+                ws.cell(helper_avg_r + 1 + l_i, 7, l_name)
+
+            for p_idx, (lbl, orig_col, lim_tuple) in enumerate(step_points):
+                hc = day_start_col + p_idx
+                ws.cell(helper_cat_r, hc, "" if orig_col is None else lbl)
+                if orig_col is not None:
+                    ol = get_column_letter(orig_col)
+                    ws.cell(helper_min_r, hc, f"={ol}13")
+                    ws.cell(helper_max_r, hc, f"={ol}14")
+                    ws.cell(helper_avg_r, hc, f"={ol}15")
+                for l_i, lv in enumerate(lim_tuple):
+                    ws.cell(helper_avg_r + 1 + l_i, hc, lv)
+
+            for hr in range(helper_cat_r, helper_avg_r + 1 + len(limit_defs)):
+                ws.row_dimensions[hr].hidden = True
+
+            h_end_col = day_start_col + len(step_points) - 1
+            cats = Reference(ws, min_col=day_start_col, max_col=h_end_col, min_row=helper_cat_r)
+            for sr in (helper_min_r, helper_max_r, helper_avg_r):
+                chart.add_data(Reference(ws, min_col=day_start_col - 1, max_col=h_end_col, min_row=sr), from_rows=True, titles_from_data=True)
+            for l_i in range(len(limit_defs)):
+                chart.add_data(Reference(ws, min_col=day_start_col - 1, max_col=h_end_col, min_row=helper_avg_r + 1 + l_i), from_rows=True, titles_from_data=True)
+            chart.set_categories(cats)
+        else:
+            cats = Reference(ws, min_col=day_start_col, max_col=day_end_col, min_row=18)
+            for stat_r in (13, 14, 15):  # Min (D), Max (D), X (D)
+                data_ref = Reference(ws, min_col=day_start_col - 1, max_col=day_end_col, min_row=stat_r)
+                chart.add_data(data_ref, from_rows=True, titles_from_data=True)
+            for lr, _, _ in limit_rows:
+                l_ref = Reference(ws, min_col=day_start_col - 1, max_col=day_end_col, min_row=lr)
+                chart.add_data(l_ref, from_rows=True, titles_from_data=True)
+            chart.set_categories(cats)
 
         # Style Min, Max, Avg: big clear markers (size 7-8) + thin connecting line
         meas_colors = ["2563EB", "EA580C", "059669"]
