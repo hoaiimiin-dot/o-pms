@@ -1,14 +1,18 @@
 import os
+import json
 import calendar
 from datetime import datetime, timedelta
-from typing import Optional, List
+from typing import Optional, List, Any
 from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFile, File, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
-from database import get_conn, init_db, hash_password, verify_password
+from database import (
+    get_conn, init_db, hash_password, verify_password,
+    get_db_status, extract_samples, samples_to_legacy, build_record_key,
+)
 from spc_engine import evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr, compute_histogram, generate_spc_insights
 from excel_io import generate_import_template_bytes, parse_import_excel, export_monitoring_excel, export_all_data_flat_excel
 
@@ -156,6 +160,7 @@ class SpecReq(BaseModel):
     lines_csv: str = "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6"
     machines_csv: str = "MC1,MC2"
     needles_csv: str = "#1,#2"
+    sample_count: int = 3
     reason: str = ""
 
 
@@ -172,12 +177,14 @@ class MeasurementReq(BaseModel):
     spl_1: Optional[float] = None
     spl_2: Optional[float] = None
     spl_3: Optional[float] = None
+    samples: Optional[List[Optional[float]]] = None
 
 
 class AfterMeasurementReq(BaseModel):
     after_spl_1: Optional[float] = None
     after_spl_2: Optional[float] = None
     after_spl_3: Optional[float] = None
+    after_samples: Optional[List[Optional[float]]] = None
     action_note: str = ""
 
 
@@ -186,10 +193,16 @@ class ImportConfirmReq(BaseModel):
 
 
 class TransferReq(BaseModel):
-    month: str
+    scope_mode: str = "month"  # 'date' | 'range' | 'month'
+    month: Optional[str] = None
+    target_date: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
     model: str = "SO1C34"
+    item_group: Optional[str] = None
     item: Optional[str] = None
     process: Optional[str] = None
+    conflict_mode: str = "smart_sync"  # 'append_only' | 'smart_sync' | 'overwrite_unlocked'
 
 
 class WorkStatusReq(BaseModel):
@@ -242,7 +255,10 @@ def login(req: LoginReq, response: Response):
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=86400 * 7)
     p_chk = "edit" if user["role"] == "admin" else user["perm_check"]
     p_mon = "edit" if user["role"] == "admin" else user["perm_monitoring"]
-    return {"ok": True, "user": {"id": user["id"], "email": user["email"], "full_name": user["full_name"], "role": user["role"], "perm_check": p_chk, "perm_monitoring": p_mon}}
+    u_out = {"id": user["id"], "email": user["email"], "full_name": user["full_name"], "role": user["role"], "perm_check": p_chk, "perm_monitoring": p_mon}
+    if user["role"] == "admin":
+        u_out["db_status"] = get_db_status()
+    return {"ok": True, "user": u_out}
 
 
 @app.post("/api/auth/logout")
@@ -253,7 +269,15 @@ def logout(response: Response):
 
 @app.get("/api/auth/me")
 def me(user=Depends(get_current_user)):
-    return {"user": user}
+    u_out = dict(user)
+    if u_out.get("role") == "admin":
+        u_out["db_status"] = get_db_status()
+    return {"user": u_out}
+
+
+@app.get("/api/system/db-status")
+def system_db_status(admin=Depends(require_admin)):
+    return get_db_status()
 
 
 # ---------- User Management (Admin) ----------
@@ -342,6 +366,8 @@ def list_specs(user=Depends(get_current_user)):
 
 @app.post("/api/specs")
 def create_spec(req: SpecReq, admin=Depends(require_admin)):
+    if req.sample_count < 1 or req.sample_count > 20:
+        raise HTTPException(status_code=400, detail="Số lượng sample (sample_count) phải từ 1 đến 20.")
     conn = get_conn()
     if conn.execute("SELECT id FROM master_specs WHERE model=? AND item=? AND process=?", (req.model, req.item, req.process)).fetchone():
         conn.close()
@@ -351,12 +377,12 @@ def create_spec(req: SpecReq, admin=Depends(require_admin)):
     conn.execute(
         """
         INSERT INTO master_specs
-        (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, unit, measure_machine, lines_csv, machines_csv, needles_csv, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, unit, measure_machine, lines_csv, machines_csv, needles_csv, sample_count, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (req.model.strip(), req.item_group, req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
+        (req.model.strip(), req.item_group.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
          req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), req.unit.strip(), req.measure_machine.strip(),
-         req.lines_csv, req.machines_csv, req.needles_csv, now),
+         req.lines_csv, req.machines_csv, req.needles_csv, int(req.sample_count), now),
     )
     conn.execute(
         """
@@ -376,6 +402,8 @@ def create_spec(req: SpecReq, admin=Depends(require_admin)):
 
 @app.put("/api/specs/{sid}")
 def update_spec(sid: int, req: SpecReq, admin=Depends(require_admin)):
+    if req.sample_count < 1 or req.sample_count > 20:
+        raise HTTPException(status_code=400, detail="Số lượng sample (sample_count) phải từ 1 đến 20.")
     conn = get_conn()
     old = conn.execute("SELECT * FROM master_specs WHERE id = ?", (sid,)).fetchone()
     if not old:
@@ -390,12 +418,12 @@ def update_spec(sid: int, req: SpecReq, admin=Depends(require_admin)):
     conn.execute(
         """
         UPDATE master_specs
-        SET model=?, item_group=?, item=?, process=?, spec_type=?, spec_text=?, usl=?, cl=?, lsl=?, ucl=?, lcl=?, control_cycle=?, unit=?, measure_machine=?, lines_csv=?, machines_csv=?, needles_csv=?, updated_at=?
+        SET model=?, item_group=?, item=?, process=?, spec_type=?, spec_text=?, usl=?, cl=?, lsl=?, ucl=?, lcl=?, control_cycle=?, unit=?, measure_machine=?, lines_csv=?, machines_csv=?, needles_csv=?, sample_count=?, updated_at=?
         WHERE id=?
         """,
-        (req.model.strip(), req.item_group, req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
+        (req.model.strip(), req.item_group.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
          req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), req.unit.strip(), req.measure_machine.strip(),
-         req.lines_csv, req.machines_csv, req.needles_csv, now, sid),
+         req.lines_csv, req.machines_csv, req.needles_csv, int(req.sample_count), now, sid),
     )
     conn.execute(
         """
@@ -470,6 +498,12 @@ async def preview_import(file: UploadFile = File(...), user=Depends(get_current_
     return result
 
 
+def _resolve_req_samples(req_samples: Optional[List[Optional[float]]], s1: Optional[float], s2: Optional[float], s3: Optional[float]) -> List[float]:
+    if req_samples is not None:
+        return [float(x) for x in req_samples if x is not None]
+    return [float(x) for x in (s1, s2, s3) if x is not None]
+
+
 @app.post("/api/import/confirm")
 def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=Depends(get_current_user)):
     scope = normalize_scope(scope)
@@ -487,8 +521,13 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
         if not base_sp:
             continue
         sp = get_effective_spec(hist_rows, base_sp, row.measure_date)
+        samples = _resolve_req_samples(row.samples, row.spl_1, row.spl_2, row.spl_3)
+        if not samples:
+            continue
+        s1, s2, s3 = samples_to_legacy(samples)
+        rk = build_record_key(row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot, row.machine, row.needle)
         status, ng_details = evaluate_ok_ng(
-            [row.spl_1, row.spl_2, row.spl_3],
+            samples,
             sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
         )
         if status == "NG":
@@ -496,11 +535,11 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
         conn.execute(
             """
             INSERT INTO measurements
-            (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, system_scope, is_manual_edited, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, samples_json, status, ng_details, system_scope, record_key, is_manual_edited, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot,
-             row.machine, row.needle, row.spl_1, row.spl_2, row.spl_3, status, ng_details, scope, 1 if scope == "customer" else 0, user["email"], now),
+             row.machine, row.needle, s1, s2, s3, json.dumps(samples), status, ng_details, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
         )
         inserted += 1
 
@@ -521,24 +560,30 @@ def add_single_measurement(req: MeasurementReq, scope: str = Query("internal"), 
     if not base_sp:
         conn.close()
         raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho Model/Item/Công đoạn đã chọn.")
+    samples = _resolve_req_samples(req.samples, req.spl_1, req.spl_2, req.spl_3)
+    if not samples:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 giá trị sample.")
     hist_rows = [dict(r) for r in conn.execute(
         "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
         (req.model, req.item, req.process),
     ).fetchall()]
     sp = get_effective_spec(hist_rows, dict(base_sp), req.measure_date)
     status, ng_details = evaluate_ok_ng(
-        [req.spl_1, req.spl_2, req.spl_3],
+        samples,
         sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
     )
+    s1, s2, s3 = samples_to_legacy(samples)
+    rk = build_record_key(req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot, req.machine, req.needle)
     now = datetime.now().isoformat(timespec="seconds")
     conn.execute(
         """
         INSERT INTO measurements
-        (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, system_scope, is_manual_edited, created_by, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, samples_json, status, ng_details, system_scope, record_key, is_manual_edited, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, req.spl_1, req.spl_2, req.spl_3, status, ng_details, scope, 1 if scope == "customer" else 0, user["email"], now),
+         req.machine, req.needle, s1, s2, s3, json.dumps(samples), status, ng_details, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
     )
     conn.commit()
     conn.close()
@@ -594,7 +639,13 @@ def list_measurements(
     q += " ORDER BY measure_date DESC, id DESC LIMIT 500"
     rows = conn.execute(q, params).fetchall()
     conn.close()
-    return {"measurements": [dict(r) for r in rows]}
+    out = []
+    for r in rows:
+        rd = dict(r)
+        rd["samples"] = extract_samples(rd, use_after=False)
+        rd["after_samples"] = extract_samples(rd, use_after=True)
+        out.append(rd)
+    return {"measurements": out}
 
 
 @app.put("/api/measurements/{mid}")
@@ -618,24 +669,30 @@ def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_u
         (req.model, req.item, req.process),
     ).fetchall()]
     sp = get_effective_spec(hist_rows, dict(base_sp), req.measure_date)
+    samples = _resolve_req_samples(req.samples, req.spl_1, req.spl_2, req.spl_3)
+    if not samples:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 giá trị sample.")
     status, ng_details = evaluate_ok_ng(
-        [req.spl_1, req.spl_2, req.spl_3],
+        samples,
         sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
     )
+    s1, s2, s3 = samples_to_legacy(samples)
+    rk = build_record_key(req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot, req.machine, req.needle)
     is_cust = old["system_scope"] == "customer"
     conn.execute(
         """
         UPDATE measurements
         SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
-            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, status=?, ng_details=?, is_manual_edited=?
+            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, record_key=?, status=?, ng_details=?, is_manual_edited=?
         WHERE id=?
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, req.spl_1, req.spl_2, req.spl_3, status, ng_details,
+         req.machine, req.needle, s1, s2, s3, json.dumps(samples), rk, status, ng_details,
          1 if is_cust else old.get("is_manual_edited", 0), mid),
     )
-    old_val = f"{old['measure_date']} | {old['item']} | {old['process']} | SPL=[{old['spl_1']},{old['spl_2']},{old['spl_3']}] -> {old['status']}"
-    new_val = f"{req.measure_date} | {req.item} | {req.process} | SPL=[{req.spl_1},{req.spl_2},{req.spl_3}] -> {status}"
+    old_val = f"{old['measure_date']} | {old['item']} | {old['process']} | SPL={extract_samples(old)} -> {old['status']}"
+    new_val = f"{req.measure_date} | {req.item} | {req.process} | SPL={samples} -> {status}"
     act_type = "CUSTOMER_EDIT" if is_cust else "MEASUREMENT"
     reason_txt = "Sửa tay bên Customer (Đã khóa bảo vệ Transfer)" if is_cust else "Chỉnh sửa dữ liệu đo"
     log_audit(conn, user, "UPDATE", act_type, f"ID#{mid} {req.process}", old_val, new_val, reason_txt)
@@ -665,22 +722,27 @@ def update_measurement_after(mid: int, req: AfterMeasurementReq, user=Depends(ge
         (old["model"], old["item"], old["process"]),
     ).fetchall()]
     sp = get_effective_spec(hist_rows, dict(base_sp), old["measure_date"])
+    a_samples = _resolve_req_samples(req.after_samples, req.after_spl_1, req.after_spl_2, req.after_spl_3)
+    if not a_samples:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 giá trị After.")
     after_status, after_ng = evaluate_ok_ng(
-        [req.after_spl_1, req.after_spl_2, req.after_spl_3],
+        a_samples,
         sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
     )
+    a1, a2, a3 = samples_to_legacy(a_samples)
     conn.execute(
         """
         UPDATE measurements
-        SET after_spl_1=?, after_spl_2=?, after_spl_3=?, after_status=?, after_ng_details=?, action_note=?, is_improved=1
+        SET after_spl_1=?, after_spl_2=?, after_spl_3=?, after_samples_json=?, after_status=?, after_ng_details=?, action_note=?, is_improved=1
         WHERE id=?
         """,
-        (req.after_spl_1, req.after_spl_2, req.after_spl_3, after_status, after_ng, req.action_note.strip(), mid),
+        (a1, a2, a3, json.dumps(a_samples), after_status, after_ng, req.action_note.strip(), mid),
     )
     log_audit(
         conn, user, "UPDATE", "AFTER_NG", f"ID#{mid} {old['process']}",
-        f"Before={old['status']} [{old['spl_1']},{old['spl_2']},{old['spl_3']}]",
-        f"After={after_status} [{req.after_spl_1},{req.after_spl_2},{req.after_spl_3}]",
+        f"Before={old['status']} {extract_samples(old)}",
+        f"After={after_status} {a_samples}",
         req.action_note.strip() or "Nhập kết quả đo lại sau xử lý NG",
     )
     conn.commit()
@@ -705,44 +767,121 @@ def delete_measurement(mid: int, user=Depends(get_current_user)):
 def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
     """
     Transfer only OK records (using After values for improved NG rows) from Internal -> Customer.
+    Supports:
+    - scope_mode: 'date' | 'range' | 'month'
+    - item_group / item / process filtering
+    - conflict_mode: 'append_only' | 'smart_sync' | 'overwrite_unlocked'
     Never overwrites Customer records that have is_manual_edited = 1.
     """
     conn = get_conn()
-    q = "SELECT * FROM measurements WHERE system_scope = 'internal' AND substr(measure_date, 1, 7) = ? AND model = ?"
-    params: List[Any] = [req.month, req.model]
-    if req.item:
-        q += " AND item = ?"
-        params.append(req.item)
-    if req.process:
-        q += " AND process = ?"
-        params.append(req.process)
-    internal_rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+    where_clauses = ["model = ?"]
+    base_params: List[Any] = [req.model]
 
-    existing_cust = {
-        r["source_id"]: dict(r)
-        for r in conn.execute(
-            "SELECT id, source_id, is_manual_edited FROM measurements WHERE system_scope = 'customer' AND source_id IS NOT NULL"
+    scope_mode = (req.scope_mode or "month").lower()
+    if scope_mode == "date":
+        if not req.target_date:
+            conn.close()
+            raise HTTPException(status_code=400, detail="Vui lòng chọn Ngày cần Transfer.")
+        where_clauses.append("measure_date = ?")
+        base_params.append(req.target_date[:10])
+        scope_desc = req.target_date[:10]
+    elif scope_mode == "range":
+        if not req.start_date or not req.end_date:
+            conn.close()
+            raise HTTPException(status_code=400, detail="Vui lòng chọn Từ ngày và Đến ngày.")
+        where_clauses.append("measure_date >= ? AND measure_date <= ?")
+        base_params.extend([req.start_date[:10], req.end_date[:10]])
+        scope_desc = f"{req.start_date[:10]}..{req.end_date[:10]}"
+    else:
+        if not req.month:
+            conn.close()
+            raise HTTPException(status_code=400, detail="Vui lòng chọn Tháng cần Transfer.")
+        where_clauses.append("substr(measure_date, 1, 7) = ?")
+        base_params.append(req.month[:7])
+        scope_desc = req.month[:7]
+
+    allowed_pairs = None
+    if req.item_group and req.item_group != "ALL":
+        grp_specs = conn.execute(
+            "SELECT item, process FROM master_specs WHERE model = ? AND item_group = ?",
+            (req.model, req.item_group),
         ).fetchall()
-    }
+        allowed_pairs = {(r["item"], r["process"]) for r in grp_specs}
+
+    if req.item:
+        where_clauses.append("item = ?")
+        base_params.append(req.item)
+    if req.process:
+        where_clauses.append("process = ?")
+        base_params.append(req.process)
+
+    where_sql = " AND ".join(where_clauses)
+    internal_rows = [
+        dict(r) for r in conn.execute(
+            f"SELECT * FROM measurements WHERE system_scope = 'internal' AND {where_sql}",
+            base_params,
+        ).fetchall()
+    ]
+    if allowed_pairs is not None:
+        internal_rows = [r for r in internal_rows if (r["item"], r["process"]) in allowed_pairs]
+
+    conflict_mode = (req.conflict_mode or "smart_sync").lower()
+    if conflict_mode == "overwrite_unlocked":
+        if allowed_pairs is not None:
+            cust_in_scope = conn.execute(
+                f"SELECT id, item, process FROM measurements WHERE system_scope = 'customer' AND is_manual_edited = 0 AND {where_sql}",
+                base_params,
+            ).fetchall()
+            del_ids = [r["id"] for r in cust_in_scope if (r["item"], r["process"]) in allowed_pairs]
+            for did in del_ids:
+                conn.execute("DELETE FROM measurements WHERE id = ?", (did,))
+        else:
+            conn.execute(
+                f"DELETE FROM measurements WHERE system_scope = 'customer' AND is_manual_edited = 0 AND {where_sql}",
+                base_params,
+            )
+
+    existing_cust_rows = [
+        dict(r) for r in conn.execute(
+            "SELECT id, source_id, record_key, is_manual_edited FROM measurements WHERE system_scope = 'customer' AND model = ?",
+            (req.model,),
+        ).fetchall()
+    ]
+    existing_by_source = {r["source_id"]: r for r in existing_cust_rows if r.get("source_id") is not None}
+    existing_by_rk = {r["record_key"]: r for r in existing_cust_rows if r.get("record_key")}
 
     now = datetime.now().isoformat(timespec="seconds")
     inserted = 0
     updated = 0
     skipped_protected = 0
+    skipped_existing = 0
     skipped_ng = 0
 
     for r in internal_rows:
-        # Determine effective values (After if improved, else Before)
         if r["status"] == "OK":
-            s1, s2, s3 = r["spl_1"], r["spl_2"], r["spl_3"]
+            eff_samples = extract_samples(r, use_after=False)
         elif r["status"] == "NG" and r.get("is_improved") == 1 and r.get("after_status") == "OK":
-            s1, s2, s3 = r["after_spl_1"], r["after_spl_2"], r["after_spl_3"]
+            eff_samples = extract_samples(r, use_after=True)
         else:
             skipped_ng += 1
             continue
 
-        cust = existing_cust.get(r["id"])
+        if not eff_samples:
+            skipped_ng += 1
+            continue
+
+        s1, s2, s3 = samples_to_legacy(eff_samples)
+        s_json = json.dumps(eff_samples)
+        rk = r.get("record_key") or build_record_key(
+            r["measure_date"], r["model"], r["item"], r["process"],
+            r["shift"], r["line"], r["time_slot"], r.get("machine") or "", r.get("needle") or ""
+        )
+
+        cust = existing_by_source.get(r["id"]) or existing_by_rk.get(rk)
         if cust:
+            if conflict_mode == "append_only":
+                skipped_existing += 1
+                continue
             if cust.get("is_manual_edited") == 1:
                 skipped_protected += 1
                 continue
@@ -750,11 +889,11 @@ def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
                 """
                 UPDATE measurements
                 SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
-                    machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, status='OK', ng_details=''
+                    machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, source_id=?, record_key=?, status='OK', ng_details=''
                 WHERE id=?
                 """,
                 (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
-                 r["machine"], r["needle"], s1, s2, s3, cust["id"]),
+                 r["machine"], r["needle"], s1, s2, s3, s_json, r["id"], rk, cust["id"]),
             )
             updated += 1
         else:
@@ -762,20 +901,20 @@ def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
                 """
                 INSERT INTO measurements
                 (measure_date, model, item, process, shift, line, time_slot, machine, needle,
-                 spl_1, spl_2, spl_3, status, ng_details, system_scope, source_id, is_manual_edited, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK', '', 'customer', ?, 0, ?, ?)
+                 spl_1, spl_2, spl_3, samples_json, status, ng_details, system_scope, source_id, record_key, is_manual_edited, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK', '', 'customer', ?, ?, 0, ?, ?)
                 """,
                 (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
-                 r["machine"], r["needle"], s1, s2, s3, r["id"], admin["email"], now),
+                 r["machine"], r["needle"], s1, s2, s3, s_json, r["id"], rk, admin["email"], now),
             )
             inserted += 1
 
     log_audit(
         conn, admin, "TRANSFER", "CUSTOMER_SYNC",
-        f"{req.model} | {req.month}" + (f" | {req.process}" if req.process else ""),
+        f"{req.model} | {scope_desc} | {conflict_mode}" + (f" | {req.process}" if req.process else ""),
         "",
-        f"inserted={inserted}, updated={updated}, protected={skipped_protected}, skipped_ng={skipped_ng}",
-        "Đồng bộ dữ liệu OK (After) từ Internal sang Customer",
+        f"inserted={inserted}, updated={updated}, protected={skipped_protected}, existing={skipped_existing}, skipped_ng={skipped_ng}",
+        f"Transfer Check -> Data Monitoring ({conflict_mode})",
     )
     conn.commit()
     conn.close()
@@ -784,6 +923,7 @@ def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
         "inserted": inserted,
         "updated": updated,
         "skipped_protected": skipped_protected,
+        "skipped_existing": skipped_existing,
         "skipped_ng": skipped_ng,
     }
 
@@ -861,7 +1001,7 @@ def overview_dashboard(
         p_ng = sum(1 for r in p_rows if r["status"] == "NG")
         p_warn = sum(1 for r in p_rows if r["status"] == "WARNING")
         p_ok = sum(1 for r in p_rows if r["status"] == "OK")
-        p_vals = [float(r[k]) for r in p_rows for k in ("spl_1", "spl_2", "spl_3") if r[k] is not None]
+        p_vals = [v for r in p_rows for v in extract_samples(r)]
         p_cpk = calc_cpk_imr(p_vals, s["spec_type"], s["usl"], s["lsl"]) if len(p_vals) >= 2 else None
         if p_cpk is not None:
             cpk_list.append(p_cpk)
@@ -915,7 +1055,7 @@ def overview_dashboard(
     # Selected process for Histogram + Line x Shift + Insights
     sel_spec = spec_map.get((focus_item, focus_process)) if (focus_item and focus_process) else (specs[0] if specs else None)
     sel_rows = by_proc.get((sel_spec["item"], sel_spec["process"]), []) if sel_spec else []
-    sel_vals = [float(r[k]) for r in sel_rows for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+    sel_vals = [v for r in sel_rows for v in extract_samples(r)]
     histogram = compute_histogram(sel_vals, bins=12)
     if sel_spec:
         histogram["spec"] = {
@@ -934,8 +1074,8 @@ def overview_dashboard(
     day_means, night_means, line_ok_rates = [], [], []
     for ln in lines_order:
         ln_rows = [r for r in sel_rows if r["line"] == ln]
-        d_vals = [float(r[k]) for r in ln_rows if r["shift"] == "Day" for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
-        n_vals = [float(r[k]) for r in ln_rows if r["shift"] == "Night" for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+        d_vals = [v for r in ln_rows if r["shift"] == "Day" for v in extract_samples(r)]
+        n_vals = [v for r in ln_rows if r["shift"] == "Night" for v in extract_samples(r)]
         day_means.append(round(sum(d_vals) / len(d_vals), 4) if d_vals else None)
         night_means.append(round(sum(n_vals) / len(n_vals), 4) if n_vals else None)
         ln_ok = sum(1 for r in ln_rows if r["status"] == "OK")
@@ -1038,11 +1178,8 @@ def dashboard_stats(
     proc_ng = 0
     proc_warn = 0
     for r in rows:
-        use_after = (
-            mode == "after"
-            and r.get("is_improved") == 1
-            and any(r.get(k) is not None for k in ("after_spl_1", "after_spl_2", "after_spl_3"))
-        )
+        a_vals = extract_samples(r, use_after=True)
+        use_after = (mode == "after" and r.get("is_improved") == 1 and len(a_vals) > 0)
         eff_status = r["after_status"] if (use_after and r.get("after_status")) else r["status"]
         if eff_status == "NG":
             proc_ng += 1
@@ -1050,10 +1187,8 @@ def dashboard_stats(
             proc_warn += 1
 
         d_int = int(r["measure_date"].split("-")[2])
-        keys = ("after_spl_1", "after_spl_2", "after_spl_3") if use_after else ("spl_1", "spl_2", "spl_3")
-        for k in keys:
-            if r.get(k) is not None:
-                day_vals[d_int].append(float(r[k]))
+        s_vals = a_vals if use_after else extract_samples(r, use_after=False)
+        day_vals[d_int].extend(s_vals)
 
     stats = compute_daily_and_monthly_stats(day_vals, days_in_month, sp["spec_type"], sp["usl"], sp["lsl"])
     daily_limits = {}
@@ -1133,7 +1268,8 @@ def get_checklist(
         lines = split_csv(sp.get("lines_csv"), ["Line 1"])
         mcs = split_csv(sp.get("machines_csv"), [""])
         nds = split_csv(sp.get("needles_csv"), [""])
-        times_cnt = 2 if sp["item_group"] == "Bond Auto" else 1
+        cc_lower = (sp.get("control_cycle") or "").lower()
+        times_cnt = 2 if ("2 lần" in cc_lower or "2 time" in cc_lower or "2x" in cc_lower) else 1
         sp_meas = [r for r in meas if r["item"] == sp["item"] and r["process"] == sp["process"]]
 
         if view_mode == "line":
@@ -1292,9 +1428,10 @@ def export_excel(
             continue
         if needle and (r.get("needle") or "") != needle:
             continue
-        if mode == "after" and r.get("is_improved") == 1 and any(r.get(k) is not None for k in ("after_spl_1", "after_spl_2", "after_spl_3")):
+        if mode == "after" and r.get("is_improved") == 1 and len(extract_samples(r, use_after=True)) > 0:
             r = dict(r)
             r["spl_1"], r["spl_2"], r["spl_3"] = r["after_spl_1"], r["after_spl_2"], r["after_spl_3"]
+            r["samples_json"] = r.get("after_samples_json", "")
             r["status"] = r.get("after_status") or r["status"]
         meas.append(r)
 

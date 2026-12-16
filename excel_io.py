@@ -1,4 +1,5 @@
 import io
+import json
 import calendar
 from datetime import datetime, date
 from typing import List, Dict, Any, Tuple
@@ -8,6 +9,23 @@ from openpyxl.utils import get_column_letter
 from openpyxl.chart import LineChart, Reference
 
 from spc_engine import evaluate_ok_ng, calc_cpk_imr
+
+
+def _extract_samples(m: Dict[str, Any], use_after: bool = False) -> List[Any]:
+    json_col = "after_samples_json" if use_after else "samples_json"
+    legacy_cols = ("after_spl_1", "after_spl_2", "after_spl_3") if use_after else ("spl_1", "spl_2", "spl_3")
+    raw = m.get(json_col)
+    if raw:
+        try:
+            arr = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(arr, list):
+                return [float(x) if x is not None else None for x in arr]
+        except Exception:
+            pass
+    vals = [m.get(k) for k in legacy_cols]
+    while vals and vals[-1] is None:
+        vals.pop()
+    return vals
 
 THIN_BORDER = Border(
     left=Side(style="thin", color="BFBFBF"),
@@ -32,15 +50,19 @@ NORMAL_FONT = Font(size=10)
 def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
     """
     Generate a clean, simple flat Excel template for easy PQC data import.
+    Supports dynamic SPL_1..SPL_N up to max sample_count across Master Specs.
     """
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Import_Data"
 
+    max_spl = max([int(s.get("sample_count") or 3) for s in sample_specs] + [3])
+    max_spl = max(3, min(20, max_spl))
+
     headers = [
         "Date", "Model", "Item", "Process", "Shift", "Line",
-        "Time", "Machine", "Needle", "SPL_1", "SPL_2", "SPL_3"
-    ]
+        "Time", "Machine", "Needle"
+    ] + [f"SPL_{i}" for i in range(1, max_spl + 1)]
     ws.append(headers)
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(1, col_idx)
@@ -48,86 +70,32 @@ def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
         cell.font = HEADER_FONT
         cell.alignment = Alignment(horizontal="center", vertical="center")
         cell.border = THIN_BORDER
-        ws.column_dimensions[get_column_letter(col_idx)].width = 16
+        ws.column_dimensions[get_column_letter(col_idx)].width = 14
     ws.column_dimensions["D"].width = 24
 
-    # Add 2 sample rows (one Bond Auto, one Push Test)
     today_str = date.today().strftime("%Y-%m-%d")
-    ws.append([today_str, "SO1C34", "Bond Weight", "FPCB", "Day", "Line 1", "Time 1", "MC1", "#1", 1.95, 1.98, 2.01])
-    ws.append([today_str, "SO1C34", "Push Test", "FPCB AF", "Day", "Line 1", "Time 1", "", "", 1.75, 1.82, 1.69])
+    pad = [None] * (max_spl - 3)
+    ws.append([today_str, "SO1C34", "Bond Weight", "FPCB", "Day", "Line 1", "Time 1", "MC1", "#1", 1.95, 1.98, 2.01, *pad])
+    ws.append([today_str, "SO1C34", "Push Test", "FPCB AF", "Day", "Line 1", "Time 1", "", "", 1.75, 1.82, 1.69, *pad])
 
-    # Second sheet: Reference Master Specs so operators know exact names
     ws_ref = wb.create_sheet("Master_Specs_Ref")
-    ref_headers = ["Model", "Item_Group", "Item", "Process", "Spec_Type", "USL", "CL", "LSL", "UCL", "LCL", "Unit", "Lines", "Machines", "Needles"]
+    ref_headers = ["Model", "Item_Group", "Item", "Process", "Sample_Count", "Spec_Type", "USL", "CL", "LSL", "UCL", "LCL", "Unit", "Lines", "Machines", "Needles"]
     ws_ref.append(ref_headers)
     for col_idx in range(1, len(ref_headers) + 1):
         c = ws_ref.cell(1, col_idx)
         c.fill = HEADER_FILL
         c.font = HEADER_FONT
-        ws_ref.column_dimensions[get_column_letter(col_idx)].width = 18
+        ws_ref.column_dimensions[get_column_letter(col_idx)].width = 16
 
     for sp in sample_specs:
         ws_ref.append([
-            sp["model"], sp["item_group"], sp["item"], sp["process"], sp["spec_type"],
+            sp["model"], sp["item_group"], sp["item"], sp["process"], int(sp.get("sample_count") or 3), sp["spec_type"],
             sp["usl"] if sp["usl"] is not None else "-",
             sp["cl"] if sp["cl"] is not None else "",
             sp["lsl"],
             sp.get("ucl") if sp.get("ucl") is not None else "-",
             sp.get("lcl") if sp.get("lcl") is not None else "-",
             sp["unit"], sp["lines_csv"], sp["machines_csv"], sp["needles_csv"]
-        ])
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
-
-
-def export_all_data_flat_excel(
-    specs: List[Dict[str, Any]],
-    measurements: List[Dict[str, Any]],
-    title_label: str = "ALL DATA",
-) -> bytes:
-    """Export flat multi-month / full-dataset Excel workbook with Master Specs reference."""
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "All_Measurements"
-
-    headers = [
-        "Date", "Month", "Model", "Item", "Process", "Shift", "Line",
-        "Time", "Machine", "Needle", "SPL_1", "SPL_2", "SPL_3",
-        "Status", "NG_Details", "After_SPL_1", "After_SPL_2", "After_SPL_3", "After_Status", "Action_Note"
-    ]
-    ws.append(headers)
-    for col_idx in range(1, len(headers) + 1):
-        c = ws.cell(1, col_idx)
-        c.fill = HEADER_FILL
-        c.font = HEADER_FONT
-        c.alignment = Alignment(horizontal="center", vertical="center")
-        c.border = THIN_BORDER
-        ws.column_dimensions[get_column_letter(col_idx)].width = 14
-    ws.column_dimensions["E"].width = 24
-    ws.column_dimensions["O"].width = 30
-
-    for m in measurements:
-        ws.append([
-            m["measure_date"], m["measure_date"][:7], m["model"], m["item"], m["process"],
-            m["shift"], m["line"], m["time_slot"], m.get("machine") or "", m.get("needle") or "",
-            m.get("spl_1"), m.get("spl_2"), m.get("spl_3"), m.get("status"), m.get("ng_details") or "",
-            m.get("after_spl_1"), m.get("after_spl_2"), m.get("after_spl_3"), m.get("after_status") or "", m.get("action_note") or "",
-        ])
-
-    ws_sp = wb.create_sheet("Master_Specs")
-    sp_headers = ["Model", "Item_Group", "Item", "Process", "Control_Cycle", "Spec_Type", "USL", "UCL", "CL", "LCL", "LSL", "Unit"]
-    ws_sp.append(sp_headers)
-    for col_idx in range(1, len(sp_headers) + 1):
-        c = ws_sp.cell(1, col_idx)
-        c.fill = HEADER_FILL
-        c.font = HEADER_FONT
-        ws_sp.column_dimensions[get_column_letter(col_idx)].width = 16
-    for sp in specs:
-        ws_sp.append([
-            sp["model"], sp["item_group"], sp["item"], sp["process"], sp.get("control_cycle", ""),
-            sp["spec_type"], sp["usl"], sp.get("ucl"), sp["cl"], sp.get("lcl"), sp["lsl"], sp["unit"]
         ])
 
     buf = io.BytesIO()
@@ -149,11 +117,13 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
 
     # Read header row
     header_row = [str(ws.cell(1, c).value or "").strip().lower() for c in range(1, ws.max_column + 1)]
-    required = ["date", "model", "item", "process", "shift", "line", "time", "spl_1", "spl_2", "spl_3"]
+    required = ["date", "model", "item", "process", "shift", "line", "time", "spl_1"]
     col_idx = {h: i + 1 for i, h in enumerate(header_row)}
     missing_cols = [r for r in required if r not in col_idx]
     if missing_cols:
         return {"rows": [], "errors": [f"Thiếu cột bắt buộc trong file Excel: {', '.join(missing_cols)}"], "ng_count": 0}
+
+    spl_cols = [(i, f"spl_{i}") for i in range(1, 21) if f"spl_{i}" in col_idx]
 
     for r in range(2, ws.max_row + 1):
         raw_date = ws.cell(r, col_idx["date"]).value
@@ -189,7 +159,7 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
 
         spl_vals = []
         valid_num = True
-        for k in ["spl_1", "spl_2", "spl_3"]:
+        for _, k in spl_cols:
             v = ws.cell(r, col_idx[k]).value
             if v is None or str(v).strip() == "":
                 spl_vals.append(None)
@@ -202,8 +172,10 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
                     break
         if not valid_num:
             continue
-        if all(v is None for v in spl_vals):
-            errors.append(f"Dòng {r}: Cả 3 mẫu SPL đều trống.")
+        while spl_vals and spl_vals[-1] is None:
+            spl_vals.pop()
+        if not spl_vals or all(v is None for v in spl_vals):
+            errors.append(f"Dòng {r}: Tất cả các mẫu SPL đều trống.")
             continue
 
         status, ng_details = evaluate_ok_ng(
@@ -223,9 +195,10 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
             "time_slot": time_slot,
             "machine": machine,
             "needle": needle,
-            "spl_1": spl_vals[0],
-            "spl_2": spl_vals[1],
-            "spl_3": spl_vals[2],
+            "spl_1": spl_vals[0] if len(spl_vals) > 0 else None,
+            "spl_2": spl_vals[1] if len(spl_vals) > 1 else None,
+            "spl_3": spl_vals[2] if len(spl_vals) > 2 else None,
+            "samples": [v for v in spl_vals if v is not None],
             "status": status,
             "ng_details": ng_details,
         })
@@ -314,7 +287,8 @@ def export_monitoring_excel(
         shifts = [flt["shift"]] if flt.get("shift") else ["Day", "Night"]
         all_lines = [x.strip() for x in sp["lines_csv"].split(",") if x.strip()] or ["Line 1"]
         lines = [flt["line"]] if flt.get("line") else all_lines
-        times = ["Time 1", "Time 2"] if sp["item_group"] == "Bond Auto" else ["Time 1"]
+        cc_lower = (sp.get("control_cycle") or "").lower()
+        times = ["Time 1", "Time 2"] if ("2 lần" in cc_lower or "2 time" in cc_lower or "2x" in cc_lower) else ["Time 1"]
         all_mcs = [x.strip() for x in sp["machines_csv"].split(",") if x.strip()] or [""]
         machines = [flt["machine"]] if flt.get("machine") else all_mcs
         all_nds = [x.strip() for x in sp["needles_csv"].split(",") if x.strip()] or [""]
@@ -339,13 +313,16 @@ def export_monitoring_excel(
                 seen_combos.add(key)
                 combo_set.append(key)
 
-        # Map (combo_key, day_int) -> [spl1, spl2, spl3]
+        # Map (combo_key, day_int) -> [spl1..splN]
         meas_lookup: Dict[Tuple[Tuple[str, str, str, str, str], int], List[Any]] = {}
         day_values_for_cpk: Dict[int, List[float]] = {d: [] for d in range(1, days_in_month + 1)}
+        n_samples = max(1, min(20, int(sp.get("sample_count") or 3)))
         for m in proc_meas:
             d_int = int(m["measure_date"].split("-")[2])
             key = (m["shift"], m["line"], m["time_slot"], m["machine"] or "", m["needle"] or "")
-            vals = [m["spl_1"], m["spl_2"], m["spl_3"]]
+            vals = _extract_samples(m)
+            if len(vals) > n_samples:
+                n_samples = min(20, len(vals))
             meas_lookup[(key, d_int)] = vals
             for v in vals:
                 if v is not None:
@@ -371,10 +348,13 @@ def export_monitoring_excel(
         curr_row = data_start_row
         combo_row_ranges = []  # (key, start_r, end_r)
 
+        is_fine_unit = (sp.get("unit") or "").strip().lower() == "mg" or (sp.get("lsl") is not None and sp["lsl"] < 1.0)
+        num_fmt = "0.000" if is_fine_unit else "0.00"
+
         for key in combo_set:
             sh, ln, tm, mc, nd = key
             start_r = curr_row
-            for spl_idx in range(1, 4):
+            for spl_idx in range(1, n_samples + 1):
                 ws.cell(curr_row, 2, sh).border = THIN_BORDER
                 ws.cell(curr_row, 3, ln).border = THIN_BORDER
                 ws.cell(curr_row, 4, tm).border = THIN_BORDER
@@ -390,10 +370,10 @@ def export_monitoring_excel(
                     cell.border = THIN_BORDER
                     cell.alignment = Alignment(horizontal="center")
                     vals = meas_lookup.get((key, d))
-                    if vals and vals[spl_idx - 1] is not None:
+                    if vals and spl_idx - 1 < len(vals) and vals[spl_idx - 1] is not None:
                         val = vals[spl_idx - 1]
                         cell.value = val
-                        cell.number_format = "0.000" if sp["item_group"] == "Bond Auto" else "0.00"
+                        cell.number_format = num_fmt
                         d_lim = (daily_limits_by_spec or {}).get((sp["item"], proc_name), {}).get(d, sp)
                         d_lsl = d_lim.get("lsl", sp["lsl"])
                         d_usl = d_lim.get("usl", sp["usl"])
@@ -604,11 +584,16 @@ def export_all_data_flat_excel(
     ws = wb.active
     ws.title = "All_Measurements"
 
-    headers = [
-        "Date", "Month", "Model", "Item", "Process", "Shift", "Line",
-        "Time", "Machine", "Needle", "SPL_1", "SPL_2", "SPL_3",
-        "Status", "NG_Details", "After_SPL_1", "After_SPL_2", "After_SPL_3", "After_Status", "Action_Note"
-    ]
+    max_spl = max([int(s.get("sample_count") or 3) for s in specs] + [len(_extract_samples(m)) for m in measurements] + [3])
+    max_spl = max(3, min(20, max_spl))
+
+    headers = (
+        ["Date", "Month", "Model", "Item", "Process", "Shift", "Line", "Time", "Machine", "Needle"]
+        + [f"SPL_{i}" for i in range(1, max_spl + 1)]
+        + ["Status", "NG_Details"]
+        + [f"After_SPL_{i}" for i in range(1, max_spl + 1)]
+        + ["After_Status", "Action_Note"]
+    )
     ws.append(headers)
     for col_idx in range(1, len(headers) + 1):
         c = ws.cell(1, col_idx)
@@ -618,18 +603,21 @@ def export_all_data_flat_excel(
         c.border = THIN_BORDER
         ws.column_dimensions[get_column_letter(col_idx)].width = 14
     ws.column_dimensions["E"].width = 24
-    ws.column_dimensions["O"].width = 30
 
     for m in measurements:
+        s_vals = _extract_samples(m, use_after=False)
+        a_vals = _extract_samples(m, use_after=True)
+        s_pad = [s_vals[i] if i < len(s_vals) else None for i in range(max_spl)]
+        a_pad = [a_vals[i] if i < len(a_vals) else None for i in range(max_spl)]
         ws.append([
             m["measure_date"], m["measure_date"][:7], m["model"], m["item"], m["process"],
             m["shift"], m["line"], m["time_slot"], m.get("machine") or "", m.get("needle") or "",
-            m.get("spl_1"), m.get("spl_2"), m.get("spl_3"), m.get("status"), m.get("ng_details") or "",
-            m.get("after_spl_1"), m.get("after_spl_2"), m.get("after_spl_3"), m.get("after_status") or "", m.get("action_note") or "",
+            *s_pad, m.get("status"), m.get("ng_details") or "",
+            *a_pad, m.get("after_status") or "", m.get("action_note") or "",
         ])
 
     ws_sp = wb.create_sheet("Master_Specs")
-    sp_headers = ["Model", "Item_Group", "Item", "Process", "Control_Cycle", "Spec_Type", "USL", "UCL", "CL", "LCL", "LSL", "Unit"]
+    sp_headers = ["Model", "Item_Group", "Item", "Process", "Sample_Count", "Control_Cycle", "Spec_Type", "USL", "UCL", "CL", "LCL", "LSL", "Unit"]
     ws_sp.append(sp_headers)
     for col_idx in range(1, len(sp_headers) + 1):
         c = ws_sp.cell(1, col_idx)
@@ -638,7 +626,7 @@ def export_all_data_flat_excel(
         ws_sp.column_dimensions[get_column_letter(col_idx)].width = 16
     for sp in specs:
         ws_sp.append([
-            sp["model"], sp["item_group"], sp["item"], sp["process"], sp.get("control_cycle", ""),
+            sp["model"], sp["item_group"], sp["item"], sp["process"], int(sp.get("sample_count") or 3), sp.get("control_cycle", ""),
             sp["spec_type"], sp["usl"], sp.get("ucl"), sp["cl"], sp.get("lcl"), sp["lsl"], sp["unit"]
         ])
 

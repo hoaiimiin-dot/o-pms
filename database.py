@@ -1,13 +1,71 @@
 import sqlite3
 import os
+import json
 import hashlib
 import secrets
 from datetime import datetime
+from typing import List, Optional, Tuple
 from spc_engine import evaluate_ok_ng
 
 DB_PATH = os.environ.get("PQC_DB_PATH", os.path.join(os.path.dirname(__file__), "pqc_monitoring.db"))
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 IS_POSTGRES = DATABASE_URL.startswith("postgres://") or DATABASE_URL.startswith("postgresql://")
+
+
+def get_db_status() -> dict:
+    return {
+        "is_postgres": IS_POSTGRES,
+        "db_type": "PostgreSQL" if IS_POSTGRES else "SQLite",
+    }
+
+
+def extract_samples(row: dict, use_after: bool = False) -> List[float]:
+    """Extract list of float sample values from samples_json (or fallback to spl_1..spl_3)."""
+    json_col = "after_samples_json" if use_after else "samples_json"
+    legacy_cols = ("after_spl_1", "after_spl_2", "after_spl_3") if use_after else ("spl_1", "spl_2", "spl_3")
+    raw = row.get(json_col)
+    if raw:
+        try:
+            arr = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(arr, list):
+                return [float(x) for x in arr if x is not None]
+        except Exception:
+            pass
+    return [float(row[k]) for k in legacy_cols if row.get(k) is not None]
+
+
+def samples_to_legacy(samples: List[Optional[float]]) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """Return first 3 sample values (padded with None) for backward-compatible spl_1..spl_3 columns."""
+    clean = [float(x) if x is not None else None for x in (samples or [])]
+    s1 = clean[0] if len(clean) > 0 else None
+    s2 = clean[1] if len(clean) > 1 else None
+    s3 = clean[2] if len(clean) > 2 else None
+    return s1, s2, s3
+
+
+def build_record_key(
+    measure_date: str,
+    model: str,
+    item: str,
+    process: str,
+    shift: str,
+    line: str,
+    time_slot: str,
+    machine: str = "",
+    needle: str = "",
+) -> str:
+    parts = [
+        (measure_date or "").strip()[:10],
+        (model or "").strip(),
+        (item or "").strip(),
+        (process or "").strip(),
+        (shift or "").strip(),
+        (line or "").strip(),
+        (time_slot or "").strip(),
+        (machine or "").strip(),
+        (needle or "").strip(),
+    ]
+    return "|".join(parts)
 
 
 class DBConnection:
@@ -103,16 +161,18 @@ def verify_and_fix_shield_can(conn: DBConnection):
     ).fetchall()
 
     for r in bad_rows:
-        sp = spec_map.get((r["model"], "Bond Weight", "Shield Can"))
+        rd = dict(r)
+        sp = spec_map.get((rd["model"], "Bond Weight", "Shield Can"))
         if not sp:
             continue
+        vals = extract_samples(rd)
         st, det = evaluate_ok_ng(
-            [r["spl_1"], r["spl_2"], r["spl_3"]],
+            vals,
             sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
         )
         conn.execute(
             "UPDATE measurements SET item = 'Bond Weight', status = ?, ng_details = ? WHERE id = ?",
-            (st, det, r["id"]),
+            (st, det, rd["id"]),
         )
 
 
@@ -155,6 +215,7 @@ def init_db():
         lines_csv TEXT NOT NULL DEFAULT 'Line 1,Line 2,Line 3,Line 4,Line 5,Line 6',
         machines_csv TEXT NOT NULL DEFAULT 'MC1,MC2',
         needles_csv TEXT NOT NULL DEFAULT '#1,#2',
+        sample_count INTEGER NOT NULL DEFAULT 3,
         updated_at TEXT NOT NULL,
         UNIQUE(model, item, process)
     )
@@ -224,17 +285,20 @@ def init_db():
         spl_1 {num_type},
         spl_2 {num_type},
         spl_3 {num_type},
+        samples_json TEXT DEFAULT '',
         status TEXT NOT NULL DEFAULT 'OK',
         ng_details TEXT DEFAULT '',
         after_spl_1 {num_type},
         after_spl_2 {num_type},
         after_spl_3 {num_type},
+        after_samples_json TEXT DEFAULT '',
         after_status TEXT DEFAULT '',
         after_ng_details TEXT DEFAULT '',
         action_note TEXT DEFAULT '',
         is_improved INTEGER NOT NULL DEFAULT 0,
         system_scope TEXT NOT NULL DEFAULT 'internal',
         source_id INTEGER,
+        record_key TEXT DEFAULT '',
         is_manual_edited INTEGER NOT NULL DEFAULT 0,
         created_by TEXT NOT NULL,
         created_at TEXT NOT NULL
@@ -247,6 +311,7 @@ def init_db():
     _ensure_column(conn, "master_specs", "ucl", num_type)
     _ensure_column(conn, "master_specs", "lcl", num_type)
     _ensure_column(conn, "master_specs", "control_cycle", "TEXT NOT NULL DEFAULT '2 lần/ca (Time 1, Time 2)'")
+    _ensure_column(conn, "master_specs", "sample_count", "INTEGER NOT NULL DEFAULT 3")
     _ensure_column(conn, "measurements", "after_spl_1", num_type)
     _ensure_column(conn, "measurements", "after_spl_2", num_type)
     _ensure_column(conn, "measurements", "after_spl_3", num_type)
@@ -257,6 +322,40 @@ def init_db():
     _ensure_column(conn, "measurements", "system_scope", "TEXT NOT NULL DEFAULT 'internal'")
     _ensure_column(conn, "measurements", "source_id", "INTEGER")
     _ensure_column(conn, "measurements", "is_manual_edited", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "measurements", "samples_json", "TEXT DEFAULT ''")
+    _ensure_column(conn, "measurements", "after_samples_json", "TEXT DEFAULT ''")
+    _ensure_column(conn, "measurements", "record_key", "TEXT DEFAULT ''")
+
+    # Safe indexes for fast lookup & Transfer deduplication
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_meas_scope_date ON measurements(system_scope, measure_date)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_meas_record_key ON measurements(system_scope, record_key)")
+
+    # Migrate legacy spl_1..spl_3 -> samples_json & record_key without touching existing customer edits
+    legacy_rows = conn.execute(
+        "SELECT id, measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3 FROM measurements WHERE samples_json IS NULL OR samples_json = '' OR record_key IS NULL OR record_key = ''"
+    ).fetchall()
+    if legacy_rows:
+        updates = []
+        for r in legacy_rows:
+            rd = dict(r)
+            s_arr = [float(rd[k]) for k in ("spl_1", "spl_2", "spl_3") if rd.get(k) is not None]
+            rk = build_record_key(
+                rd["measure_date"], rd["model"], rd["item"], rd["process"],
+                rd["shift"], rd["line"], rd["time_slot"], rd.get("machine") or "", rd.get("needle") or ""
+            )
+            updates.append((json.dumps(s_arr), rk, rd["id"]))
+        conn.executemany("UPDATE measurements SET samples_json = ?, record_key = ? WHERE id = ?", updates)
+
+    legacy_after = conn.execute(
+        "SELECT id, after_spl_1, after_spl_2, after_spl_3 FROM measurements WHERE is_improved = 1 AND (after_samples_json IS NULL OR after_samples_json = '')"
+    ).fetchall()
+    if legacy_after:
+        a_updates = []
+        for r in legacy_after:
+            rd = dict(r)
+            a_arr = [float(rd[k]) for k in ("after_spl_1", "after_spl_2", "after_spl_3") if rd.get(k) is not None]
+            a_updates.append((json.dumps(a_arr), rd["id"]))
+        conn.executemany("UPDATE measurements SET after_samples_json = ? WHERE id = ?", a_updates)
 
     # Migrate Grease -> Grease Weight across existing tables
     conn.execute("UPDATE master_specs SET item = 'Grease Weight' WHERE item = 'Grease'")
@@ -320,20 +419,22 @@ def init_db():
     if _scalar(conn.execute("SELECT COUNT(*) FROM measurements").fetchone()) == 0:
         seed_path = os.path.join(os.path.dirname(__file__), "seed_dec_data.json")
         if os.path.exists(seed_path):
-            import json
             now = datetime.now().isoformat(timespec="seconds")
             with open(seed_path, "r", encoding="utf-8") as sf:
                 rows = json.load(sf)
             conn.executemany(
                 """
                 INSERT INTO measurements
-                (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, status, ng_details, system_scope, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'internal', 'seed@o-pms.local', ?)
+                (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, samples_json, status, ng_details, system_scope, record_key, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'internal', ?, 'seed@o-pms.local', ?)
                 """,
                 [
                     (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"],
                      r["time_slot"], r["machine"], r["needle"], r["spl_1"], r["spl_2"], r["spl_3"],
-                     r["status"], r["ng_details"], now)
+                     json.dumps([float(r[k]) for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]),
+                     r["status"], r["ng_details"],
+                     build_record_key(r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"], r.get("machine") or "", r.get("needle") or ""),
+                     now)
                     for r in rows
                 ],
             )

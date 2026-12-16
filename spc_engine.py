@@ -1,5 +1,18 @@
+import json
 import math
 from typing import List, Optional, Dict, Any, Tuple
+
+
+def _row_samples(r: Dict[str, Any]) -> List[float]:
+    raw = r.get("samples_json")
+    if raw:
+        try:
+            arr = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(arr, list):
+                return [float(x) for x in arr if x is not None]
+        except Exception:
+            pass
+    return [float(r[k]) for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
 
 
 def evaluate_ok_ng(
@@ -233,7 +246,7 @@ def generate_spc_insights(
 
     # 2. Detailed analysis on selected process (off-center, trend/run rule, worst Line/MC)
     if selected_spec and selected_rows:
-        vals = [float(r[k]) for r in selected_rows for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+        vals = [v for r in selected_rows for v in _row_samples(r)]
         if vals:
             mean = sum(vals) / len(vals)
             usl, lsl = selected_spec.get("usl"), selected_spec.get("lsl")
@@ -257,9 +270,9 @@ def generate_spc_insights(
         # Daily trend / shift rule
         by_day: Dict[str, List[float]] = {}
         for r in selected_rows:
-            for k in ("spl_1", "spl_2", "spl_3"):
-                if r.get(k) is not None:
-                    by_day.setdefault(r["measure_date"], []).append(float(r[k]))
+            r_vals = _row_samples(r)
+            if r_vals:
+                by_day.setdefault(r["measure_date"], []).extend(r_vals)
         daily_means = [sum(by_day[d]) / len(by_day[d]) for d in sorted(by_day.keys())]
         has_trend, has_shift = _detect_trend_run(daily_means, selected_spec.get("cl"))
         if has_trend:
@@ -288,9 +301,9 @@ def generate_spc_insights(
             lm = f"{r['line']}" + (f" / {r['machine']}" if r.get("machine") else "")
             if r["status"] in ("NG", "WARNING"):
                 bad_lm[lm] = bad_lm.get(lm, 0) + 1
-            for k in ("spl_1", "spl_2", "spl_3"):
-                if r.get(k) is not None:
-                    by_lm.setdefault(lm, []).append(float(r[k]))
+            r_vals = _row_samples(r)
+            if r_vals:
+                by_lm.setdefault(lm, []).extend(r_vals)
 
         if bad_lm:
             worst_lm, cnt = max(bad_lm.items(), key=lambda x: x[1])

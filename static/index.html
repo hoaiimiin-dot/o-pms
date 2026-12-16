@@ -10,78 +10,28 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <style>
-    body { font-family: 'Inter', 'Noto Sans KR', sans-serif; background-color: #EFFAF5; color: #1E293B; }
+    body { font-family: 'Inter', 'Noto Sans KR', sans-serif; background-color: #F8FAFC; color: #1E293B; }
     .p-card {
-      background: rgba(255, 255, 255, 0.82);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid rgba(255, 255, 255, 0.92);
-      border-radius: 1.125rem;
-      box-shadow: 0 8px 28px rgba(16, 185, 129, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+      background: #FFFFFF;
+      border: 1px solid #E2E8F0;
+      border-radius: 0.75rem;
+      box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
     }
-    .tab-pane { animation: fadeSlide 0.22s ease-out; }
+    .tab-pane { animation: fadeSlide 0.2s ease-out; }
     @keyframes fadeSlide { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
     .sidebar-collapsed { width: 78px !important; }
     .sidebar-collapsed .sb-text { display: none; }
     .sidebar-collapsed .sb-scope-full { display: none; }
     .sidebar-collapsed .sb-scope-mini { display: flex !important; }
-
-    /* Iridescent flowing silk ribbons backdrop */
-    .silk-ribbon {
-      position: absolute;
-      border-radius: 9999px;
-      filter: blur(78px);
-      opacity: 0.58;
-      will-change: transform;
-    }
-    .silk-1 {
-      width: 68vw; height: 42vh;
-      top: -12%; left: -10%;
-      background: linear-gradient(125deg, #6EE7B7 0%, #5EEAD4 45%, #A5F3FC 100%);
-      animation: silkFlow1 22s ease-in-out infinite alternate;
-    }
-    .silk-2 {
-      width: 64vw; height: 44vh;
-      top: 28%; right: -14%;
-      background: linear-gradient(135deg, #99F6E4 0%, #BAE6FD 50%, #DDD6FE 100%);
-      animation: silkFlow2 26s ease-in-out infinite alternate;
-    }
-    .silk-3 {
-      width: 60vw; height: 38vh;
-      bottom: -14%; left: 14%;
-      background: linear-gradient(115deg, #A7F3D0 0%, #C7D2FE 55%, #FBCFE8 100%);
-      animation: silkFlow3 24s ease-in-out infinite alternate;
-    }
-    @keyframes silkFlow1 {
-      0%   { transform: translate3d(0, 0, 0) rotate(-6deg) scale(1); }
-      50%  { transform: translate3d(8vw, 6vh, 0) rotate(4deg) scale(1.08); }
-      100% { transform: translate3d(-4vw, 10vh, 0) rotate(-2deg) scale(0.96); }
-    }
-    @keyframes silkFlow2 {
-      0%   { transform: translate3d(0, 0, 0) rotate(8deg) scale(1.04); }
-      50%  { transform: translate3d(-9vw, -5vh, 0) rotate(-5deg) scale(0.95); }
-      100% { transform: translate3d(5vw, 7vh, 0) rotate(6deg) scale(1.1); }
-    }
-    @keyframes silkFlow3 {
-      0%   { transform: translate3d(0, 0, 0) rotate(-4deg) scale(1); }
-      50%  { transform: translate3d(7vw, -7vh, 0) rotate(7deg) scale(1.07); }
-      100% { transform: translate3d(-6vw, -2vh, 0) rotate(-6deg) scale(0.98); }
-    }
   </style>
 </head>
-<body class="min-h-screen relative">
-  <!-- Iridescent Silk Animated Backdrop -->
-  <div class="fixed inset-0 -z-10 overflow-hidden pointer-events-none bg-gradient-to-br from-[#F0FDF9] via-[#ECFEFF] to-[#F5F3FF]">
-    <div class="silk-ribbon silk-1"></div>
-    <div class="silk-ribbon silk-2"></div>
-    <div class="silk-ribbon silk-3"></div>
-  </div>
+<body class="min-h-screen bg-[#F8FAFC] text-slate-800">
 
   <!-- AUTH SCREEN -->
-  <div id="auth-screen" class="min-h-screen flex items-center justify-center p-4">
+  <div id="auth-screen" class="min-h-screen flex items-center justify-center p-4 bg-[#F8FAFC]">
     <div class="p-card w-full max-w-md p-8">
       <div class="flex justify-end mb-3">
-        <div class="inline-flex rounded-xl bg-emerald-50/90 border border-emerald-100 p-1 text-xs font-semibold">
+        <div class="inline-flex rounded-xl bg-slate-100 border border-[#E2E8F0] p-1 text-xs font-semibold">
           <button onclick="setLang('vi')" class="lang-btn-vi px-2.5 py-1 rounded-lg transition">VI</button>
           <button onclick="setLang('en')" class="lang-btn-en px-2.5 py-1 rounded-lg transition">EN</button>
           <button onclick="setLang('ko')" class="lang-btn-ko px-2.5 py-1 rounded-lg transition">KO</button>
@@ -90,12 +40,12 @@
 
       <div class="text-center mb-6">
         <img src="/static/logo_optrontec.png" alt="Optrontec Vina" class="h-14 mx-auto mb-3 object-contain" />
-        <div class="text-lg font-extrabold tracking-wide bg-gradient-to-r from-[#059669] via-[#0D9488] to-[#2563EB] bg-clip-text text-transparent">O-PMS</div>
+        <div class="text-lg font-extrabold tracking-wide text-[#4F46E5]">O-PMS</div>
         <h1 class="text-sm font-semibold text-slate-700 mt-0.5">Optrontec - PQC Monitoring System</h1>
       </div>
 
-      <div class="flex border-b border-emerald-100 mb-5">
-        <button id="tab-login-btn" onclick="toggleAuthTab('login')" class="flex-1 py-2 text-sm font-semibold border-b-2 border-[#10B981] text-[#059669]" data-i18n="login">Đăng nhập</button>
+      <div class="flex border-b border-[#E2E8F0] mb-5">
+        <button id="tab-login-btn" onclick="toggleAuthTab('login')" class="flex-1 py-2 text-sm font-semibold border-b-2 border-[#4F46E5] text-[#4F46E5]" data-i18n="login">Đăng nhập</button>
         <button id="tab-reg-btn" onclick="toggleAuthTab('register')" class="flex-1 py-2 text-sm font-semibold border-b-2 border-transparent text-slate-500" data-i18n="register">Đăng ký</button>
       </div>
 
@@ -104,53 +54,53 @@
       <form id="login-form" onsubmit="handleLogin(event)" class="space-y-4">
         <div>
           <label class="block text-xs font-medium text-slate-600 mb-1">Email</label>
-          <input id="login-email" type="email" required placeholder="name@optrontec.com" class="w-full px-3.5 py-2.5 border border-emerald-200/80 rounded-xl text-sm focus:ring-2 focus:ring-emerald-400 outline-none bg-white/80" />
+          <input id="login-email" type="email" required placeholder="name@optrontec.com" class="w-full px-3.5 py-2.5 border border-[#E2E8F0] rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" />
         </div>
         <div>
           <label class="block text-xs font-medium text-slate-600 mb-1" data-i18n="password">Mật khẩu</label>
-          <input id="login-pass" type="password" required placeholder="••••••••" class="w-full px-3.5 py-2.5 border border-emerald-200/80 rounded-xl text-sm focus:ring-2 focus:ring-emerald-400 outline-none bg-white/80" />
+          <input id="login-pass" type="password" required placeholder="••••••••" class="w-full px-3.5 py-2.5 border border-[#E2E8F0] rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" />
         </div>
-        <button type="submit" class="w-full py-2.5 bg-gradient-to-r from-[#10B981] to-[#0D9488] hover:from-[#059669] hover:to-[#0F766E] text-white font-semibold rounded-xl text-sm transition shadow-sm" data-i18n="login">Đăng nhập</button>
+        <button type="submit" class="w-full py-2.5 bg-[#4F46E5] hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm transition shadow-sm" data-i18n="login">Đăng nhập</button>
       </form>
 
       <form id="register-form" onsubmit="handleRegister(event)" class="hidden space-y-4">
-        <div><label class="block text-xs font-medium text-slate-600 mb-1" data-i18n="full_name">Họ và tên</label><input id="reg-name" type="text" required class="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50" /></div>
-        <div><label class="block text-xs font-medium text-slate-600 mb-1">Email</label><input id="reg-email" type="email" required class="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50" /></div>
-        <div><label class="block text-xs font-medium text-slate-600 mb-1" data-i18n="password">Mật khẩu</label><input id="reg-pass" type="password" required minlength="6" class="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50" /></div>
-        <button type="submit" class="w-full py-2.5 bg-[#10B981] hover:bg-emerald-600 text-white font-semibold rounded-xl text-sm transition shadow-sm" data-i18n="create_account">Tạo tài khoản</button>
+        <div><label class="block text-xs font-medium text-slate-600 mb-1" data-i18n="full_name">Họ và tên</label><input id="reg-name" type="text" required class="w-full px-3.5 py-2.5 border border-[#E2E8F0] rounded-xl text-sm bg-white" /></div>
+        <div><label class="block text-xs font-medium text-slate-600 mb-1">Email</label><input id="reg-email" type="email" required class="w-full px-3.5 py-2.5 border border-[#E2E8F0] rounded-xl text-sm bg-white" /></div>
+        <div><label class="block text-xs font-medium text-slate-600 mb-1" data-i18n="password">Mật khẩu</label><input id="reg-pass" type="password" required minlength="6" class="w-full px-3.5 py-2.5 border border-[#E2E8F0] rounded-xl text-sm bg-white" /></div>
+        <button type="submit" class="w-full py-2.5 bg-[#4F46E5] hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm transition shadow-sm" data-i18n="create_account">Tạo tài khoản</button>
       </form>
     </div>
   </div>
 
-  <!-- MAIN APP SHELL (SIDEBAR + GLASS HEADER) -->
-  <div id="app-screen" class="hidden min-h-screen flex">
+  <!-- MAIN APP SHELL (SIDEBAR + CLEAN HEADER) -->
+  <div id="app-screen" class="hidden min-h-screen flex bg-[#F8FAFC]">
 
     <!-- LEFT SIDEBAR -->
-    <aside id="sidebar" class="w-64 bg-white/80 backdrop-blur-xl border-r border-emerald-100/90 flex flex-col justify-between shrink-0 transition-all duration-200 sticky top-0 h-screen z-30 shadow-sm">
+    <aside id="sidebar" class="w-64 bg-[#FFFFFF] border-r border-[#E2E8F0] flex flex-col justify-between shrink-0 transition-all duration-200 sticky top-0 h-screen z-30">
       <div class="p-4 space-y-4 overflow-y-auto">
-        <!-- Logo + Brand Stack (Professional centered/clean layout) -->
-        <div class="relative rounded-2xl bg-gradient-to-br from-[#ECFDF5]/90 via-white/90 to-[#F0FDFA]/90 border border-emerald-100/80 p-3 shadow-sm">
-          <button onclick="toggleSidebar()" class="absolute top-2.5 right-2.5 p-1.5 rounded-lg text-slate-400 hover:bg-emerald-100/70 hover:text-emerald-700 transition" title="Toggle Sidebar">
+        <!-- Logo + Brand Stack -->
+        <div class="relative rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] p-3">
+          <button onclick="toggleSidebar()" class="absolute top-2.5 right-2.5 p-1.5 rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 transition" title="Toggle Sidebar">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
           </button>
           <div class="flex flex-col items-start pr-6">
             <img src="/static/logo_optrontec.png" alt="Optrontec Vina" class="h-8 object-contain" />
             <div class="sb-text mt-2 w-full">
-              <div class="text-sm font-extrabold tracking-wide bg-gradient-to-r from-[#059669] via-[#0D9488] to-[#2563EB] bg-clip-text text-transparent">O-PMS</div>
-              <div class="text-[11px] font-medium text-slate-600 leading-snug">Optrontec - PQC Monitoring System</div>
+              <div class="text-sm font-extrabold tracking-wide text-[#4F46E5]">O-PMS</div>
+              <div class="text-[11px] font-medium text-slate-500 leading-snug">Optrontec - PQC Monitoring System</div>
             </div>
           </div>
         </div>
 
         <!-- Scope Switcher: Check vs Data Monitoring -->
         <div>
-          <div class="sb-scope-full bg-emerald-50/80 border border-emerald-100 p-1 rounded-xl grid grid-cols-2 gap-1 text-xs font-semibold">
+          <div class="sb-scope-full bg-slate-100 border border-[#E2E8F0] p-1 rounded-xl grid grid-cols-2 gap-1 text-xs font-semibold">
             <button id="scope-internal-btn" onclick="setScope('internal')" class="py-2 rounded-lg transition" data-i18n="scope_check">Check</button>
             <button id="scope-customer-btn" onclick="setScope('customer')" class="py-2 rounded-lg transition" data-i18n="scope_monitoring">Data Monitoring</button>
           </div>
           <div class="sb-scope-mini hidden flex-col gap-1 items-center">
-            <button onclick="setScope('internal')" class="w-10 h-8 rounded-lg bg-[#D1FAE5] text-[#047857] text-xs font-bold">CHK</button>
-            <button onclick="setScope('customer')" class="w-10 h-8 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold">MON</button>
+            <button onclick="setScope('internal')" class="w-10 h-8 rounded-lg bg-[#EEF2FF] text-[#4F46E5] text-xs font-bold border border-indigo-200">CHK</button>
+            <button onclick="setScope('customer')" class="w-10 h-8 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold border border-slate-200">MON</button>
           </div>
         </div>
 
@@ -188,22 +138,26 @@
         </nav>
       </div>
 
-      <!-- Admin-Only Transfer Button at bottom of Sidebar -->
-      <div class="p-4 border-t border-slate-100 space-y-2">
+      <!-- Admin-Only Transfer Button & DB Status at bottom of Sidebar -->
+      <div class="p-4 border-t border-[#E2E8F0] space-y-2.5">
         <button id="btn-transfer-sidebar" onclick="openTransferModal()" class="hidden w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#EEF2FF] hover:bg-indigo-100 text-[#4F46E5] text-xs font-semibold border border-indigo-200 transition active:scale-[0.98]">
           <span>⇄</span>
           <span class="sb-text" data-i18n="btn_transfer">Transfer → Data Monitoring</span>
         </button>
+        <div id="db-status-badge" class="hidden sb-text flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-[#E2E8F0] text-[11px] font-medium text-slate-600">
+          <span id="db-status-dot" class="w-2 h-2 rounded-full shrink-0 bg-emerald-500"></span>
+          <span id="db-status-text" class="truncate">DB: Checking...</span>
+        </div>
       </div>
     </aside>
 
     <!-- CONTENT AREA -->
     <div class="flex-1 flex flex-col min-w-0">
-      <!-- Glassmorphic Top Header -->
-      <header class="sticky top-0 z-20 backdrop-blur-xl bg-white/70 border-b border-emerald-100/80 px-6 h-14 flex items-center justify-between gap-3">
+      <!-- Clean Top Header -->
+      <header class="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-[#E2E8F0] px-6 h-14 flex items-center justify-between gap-3">
         <div class="flex items-center gap-3">
           <h1 id="header-page-title" class="text-sm sm:text-base font-bold text-slate-800">Dashboard</h1>
-          <span id="header-scope-pill" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#D1FAE5] text-[#047857] border border-emerald-200">Check</span>
+          <span id="header-scope-pill" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF2FF] text-[#4F46E5] border border-indigo-200">Check</span>
         </div>
 
         <div class="flex items-center gap-3">
@@ -224,23 +178,19 @@
 
         <!-- TAB 1: DASHBOARD -->
         <section id="tab-overview" class="tab-pane space-y-5">
-          <div class="p-card p-4 flex flex-wrap gap-3 items-end justify-between">
-            <div class="flex flex-wrap gap-3 items-end">
+          <div class="p-card p-4 space-y-3">
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_group">Nhóm hạng mục</label>
-                <select id="ov-group" onchange="loadOverview()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50">
-                  <option value="ALL" data-i18n="opt_all_groups">Tất cả (Bond Auto & Push Test)</option>
-                  <option value="Bond Auto">Bond Auto</option>
-                  <option value="Push Test">Push Test</option>
-                </select>
+                <select id="ov-group" onchange="loadOverview()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"></select>
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1">Model</label>
-                <select id="ov-model" onchange="loadOverview()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50"></select>
+                <select id="ov-model" onchange="loadOverview()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"></select>
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_period">Chu kỳ</label>
-                <select id="ov-period" onchange="onPeriodChange()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50">
+                <select id="ov-period" onchange="onPeriodChange()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white">
                   <option value="month" data-i18n="period_month">Theo Tháng</option>
                   <option value="week" data-i18n="period_week">Theo Tuần</option>
                   <option value="day" data-i18n="period_day">Theo Ngày</option>
@@ -248,27 +198,45 @@
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_time">Thời gian</label>
-                <input id="ov-ref-month" type="month" onchange="loadOverview()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50" />
-                <input id="ov-ref-date" type="date" onchange="loadOverview()" class="hidden px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50" />
+                <input id="ov-ref-month" type="month" onchange="loadOverview()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white" />
+                <input id="ov-ref-date" type="date" onchange="loadOverview()" class="hidden w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white" />
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1">Item</label>
-                <select id="ov-item" onchange="syncProcessOptions('ov-item', 'ov-process', loadOverview)" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50"></select>
+                <select id="ov-item" onchange="syncProcessOptions('ov-item', 'ov-process', loadOverview)" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"></select>
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_process">Công đoạn</label>
-                <select id="ov-process" onchange="loadOverview()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50 min-w-[180px]"></select>
+                <select id="ov-process" onchange="loadOverview()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"></select>
               </div>
             </div>
-            <div id="ov-window-lbl" class="text-xs text-slate-400 font-medium"></div>
+            <div class="flex justify-end">
+              <span id="ov-window-lbl" class="text-[11px] text-slate-400 font-medium"></span>
+            </div>
           </div>
 
-          <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
-            <div class="p-card p-4"><div class="text-xs text-slate-500" data-i18n="kpi_total">Tổng lượt đo</div><div id="ov-kpi-total" class="text-2xl font-bold text-slate-800 mt-1">0</div></div>
-            <div class="p-card p-4 bg-[#ECFDF5]/60 border-emerald-200"><div class="text-xs text-emerald-700 font-medium" data-i18n="kpi_okrate">Tỷ lệ đạt (OK %)</div><div id="ov-kpi-okrate" class="text-2xl font-bold text-[#10B981] mt-1">100%</div></div>
-            <div class="p-card p-4 bg-[#FFF1F2]/70 border-rose-200"><div class="text-xs text-[#F43F5E] font-medium" data-i18n="kpi_ng">Điểm NG</div><div id="ov-kpi-ng" class="text-2xl font-bold text-[#F43F5E] mt-1">0</div><div id="ov-kpi-improved" class="text-[11px] text-slate-500 mt-0.5">After OK: 0</div></div>
-            <div class="p-card p-4 bg-[#FFFBEB]/70 border-amber-200"><div class="text-xs text-[#F59E0B] font-medium" data-i18n="kpi_warn">Cảnh báo (UCL/LCL)</div><div id="ov-kpi-warn" class="text-2xl font-bold text-[#F59E0B] mt-1">0</div></div>
-            <div class="p-card p-4 bg-[#EEF2FF]/70 border-indigo-200"><div class="text-xs text-[#4F46E5] font-medium" data-i18n="kpi_avgcpk">Cpk Trung bình</div><div id="ov-kpi-cpk" class="text-2xl font-bold text-[#4F46E5] mt-1">-</div></div>
+          <div class="grid grid-cols-2 md:grid-cols-5 gap-3.5">
+            <div class="p-card p-4 border-l-4 border-l-[#4F46E5]">
+              <div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500" data-i18n="kpi_total">Tổng lượt đo</span><span class="w-6 h-6 rounded-lg bg-[#EEF2FF] text-[#4F46E5] flex items-center justify-center text-xs font-bold">#</span></div>
+              <div id="ov-kpi-total" class="text-2xl font-bold text-slate-800 mt-1.5">0</div>
+            </div>
+            <div class="p-card p-4 border-l-4 border-l-[#10B981]">
+              <div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500" data-i18n="kpi_okrate">Tỷ lệ đạt (OK %)</span><span class="w-6 h-6 rounded-lg bg-[#ECFDF5] text-[#10B981] flex items-center justify-center text-xs font-bold">✓</span></div>
+              <div id="ov-kpi-okrate" class="text-2xl font-bold text-[#10B981] mt-1.5">100%</div>
+            </div>
+            <div class="p-card p-4 border-l-4 border-l-[#F43F5E]">
+              <div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500" data-i18n="kpi_ng">Điểm NG</span><span class="w-6 h-6 rounded-lg bg-[#FFF1F2] text-[#F43F5E] flex items-center justify-center text-xs font-bold">!</span></div>
+              <div id="ov-kpi-ng" class="text-2xl font-bold text-[#F43F5E] mt-1.5">0</div>
+              <div id="ov-kpi-improved" class="text-[11px] text-slate-400 mt-0.5">After OK: 0</div>
+            </div>
+            <div class="p-card p-4 border-l-4 border-l-[#F59E0B]">
+              <div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500" data-i18n="kpi_warn">Cảnh báo (UCL/LCL)</span><span class="w-6 h-6 rounded-lg bg-[#FFFBEB] text-[#F59E0B] flex items-center justify-center text-xs font-bold">▲</span></div>
+              <div id="ov-kpi-warn" class="text-2xl font-bold text-[#F59E0B] mt-1.5">0</div>
+            </div>
+            <div class="p-card p-4 border-l-4 border-l-[#8B5CF6]">
+              <div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500" data-i18n="kpi_avgcpk">Cpk Trung bình</span><span class="w-6 h-6 rounded-lg bg-[#F5F3FF] text-[#8B5CF6] flex items-center justify-center text-xs font-bold">σ</span></div>
+              <div id="ov-kpi-cpk" class="text-2xl font-bold text-[#8B5CF6] mt-1.5">-</div>
+            </div>
           </div>
 
           <div class="grid lg:grid-cols-2 gap-5">
@@ -283,8 +251,8 @@
           </div>
 
           <div class="grid lg:grid-cols-2 gap-5">
-            <div class="p-card p-5"><h3 class="font-bold text-slate-800 text-sm mb-3" data-i18n="chart_cpk">So sánh Cpk (1.33 & 1.67)</h3><div class="h-64"><canvas id="chartCpkComp"></canvas></div></div>
-            <div class="p-card p-5"><h3 class="font-bold text-slate-800 text-sm mb-3" data-i18n="chart_pareto">Biểu đồ Pareto</h3><div class="h-64"><canvas id="chartPareto"></canvas></div></div>
+            <div class="p-card p-5"><h3 class="font-bold text-slate-800 text-sm mb-3" data-i18n="chart_cpk">So sánh Cpk (1.33 & 1.67)</h3><div id="cpk-chart-wrap" class="min-h-[280px] h-72"><canvas id="chartCpkComp"></canvas></div></div>
+            <div class="p-card p-5"><h3 class="font-bold text-slate-800 text-sm mb-3" data-i18n="chart_pareto">Biểu đồ Pareto</h3><div class="h-72"><canvas id="chartPareto"></canvas></div></div>
             <div class="p-card p-5"><div class="flex items-center justify-between mb-3"><h3 class="font-bold text-slate-800 text-sm" data-i18n="chart_hist">Histogram Phân phối</h3><span id="hist-spec-lbl" class="text-[11px] text-slate-500"></span></div><div class="h-64"><canvas id="chartHistogram"></canvas></div></div>
             <div class="p-card p-5"><h3 class="font-bold text-slate-800 text-sm mb-3" data-i18n="chart_lineshift">Hiệu suất Line × Shift</h3><div class="h-64"><canvas id="chartLineShift"></canvas></div></div>
           </div>
@@ -321,13 +289,13 @@
           </div>
 
           <div class="grid grid-cols-2 md:grid-cols-7 gap-3">
-            <div class="p-card p-3.5"><div class="text-xs text-slate-500">Spec</div><div id="kpi-spec" class="text-sm font-bold text-slate-900 mt-1">-</div></div>
-            <div class="p-card p-3.5"><div class="text-xs text-slate-500">Min (M)</div><div id="kpi-min" class="text-lg font-bold text-[#4F46E5] mt-1">-</div></div>
-            <div class="p-card p-3.5"><div class="text-xs text-slate-500">Max (M)</div><div id="kpi-max" class="text-lg font-bold text-orange-500 mt-1">-</div></div>
-            <div class="p-card p-3.5"><div class="text-xs text-slate-500">Mean X (M)</div><div id="kpi-mean" class="text-lg font-bold text-[#10B981] mt-1">-</div></div>
-            <div class="p-card p-3.5"><div class="text-xs text-slate-500">Cpk (M)</div><div id="kpi-cpk" class="text-lg font-bold text-slate-900 mt-1">-</div></div>
-            <div class="p-card p-3.5 bg-[#FFFBEB]/60"><div class="text-xs text-[#F59E0B]">Warning</div><div id="kpi-warn" class="text-lg font-bold text-[#F59E0B] mt-1">0</div></div>
-            <div class="p-card p-3.5 bg-[#FFF1F2]/60"><div class="text-xs text-[#F43F5E]">NG</div><div id="kpi-ng" class="text-lg font-bold text-[#F43F5E] mt-1">0</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-slate-400"><div class="text-xs text-slate-500">Spec</div><div id="kpi-spec" class="text-sm font-bold text-slate-900 mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#4F46E5]"><div class="text-xs text-slate-500">Min (M)</div><div id="kpi-min" class="text-lg font-bold text-[#4F46E5] mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-orange-500"><div class="text-xs text-slate-500">Max (M)</div><div id="kpi-max" class="text-lg font-bold text-orange-500 mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#10B981]"><div class="text-xs text-slate-500">Mean X (M)</div><div id="kpi-mean" class="text-lg font-bold text-[#10B981] mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#8B5CF6]"><div class="text-xs text-slate-500">Cpk (M)</div><div id="kpi-cpk" class="text-lg font-bold text-[#8B5CF6] mt-1">-</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#F59E0B]"><div class="text-xs text-slate-500">Warning</div><div id="kpi-warn" class="text-lg font-bold text-[#F59E0B] mt-1">0</div></div>
+            <div class="p-card p-3.5 border-l-4 border-l-[#F43F5E]"><div class="text-xs text-slate-500">NG</div><div id="kpi-ng" class="text-lg font-bold text-[#F43F5E] mt-1">0</div></div>
           </div>
 
           <div class="p-card p-5">
@@ -351,7 +319,7 @@
                   <tr>
                     <th class="p-2.5" data-i18n="col_date">Ngày</th><th class="p-2.5" data-i18n="col_process">Công đoạn / Item</th><th class="p-2.5">Shift</th>
                     <th class="p-2.5">Line</th><th class="p-2.5">Time</th><th class="p-2.5">MC / Needle</th>
-                    <th class="p-2.5">SPL #1</th><th class="p-2.5">SPL #2</th><th class="p-2.5">SPL #3</th>
+                    <th class="p-2.5">SPL #1</th><th class="p-2.5">SPL #2</th><th class="p-2.5">SPL #3+</th>
                     <th class="p-2.5" data-i18n="col_status">Phán định</th><th class="p-2.5" data-i18n="col_detail">Chi tiết / After</th><th class="p-2.5" data-i18n="col_action">Hành động</th>
                   </tr>
                 </thead>
@@ -415,16 +383,14 @@
               <form onsubmit="submitSingleEntry(event)" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                 <div><label class="text-slate-500" data-i18n="col_date">Ngày</label><input id="ent-date" type="date" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
                 <div><label class="text-slate-500">Model</label><input id="ent-model" type="text" value="SO1C34" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">Item</label><select id="ent-item" onchange="syncProcessOptions('ent-item', 'ent-process')" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"></select></div>
-                <div><label class="text-slate-500" data-i18n="lbl_process">Công đoạn</label><select id="ent-process" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"></select></div>
+                <div><label class="text-slate-500">Item</label><select id="ent-item" onchange="syncProcessOptions('ent-item', 'ent-process', onEntryProcessChange)" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"></select></div>
+                <div><label class="text-slate-500" data-i18n="lbl_process">Công đoạn</label><select id="ent-process" onchange="onEntryProcessChange()" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"></select></div>
                 <div><label class="text-slate-500">Shift</label><select id="ent-shift" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"><option>Day</option><option>Night</option></select></div>
                 <div><label class="text-slate-500">Line</label><input id="ent-line" type="text" value="Line 1" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
                 <div><label class="text-slate-500">Time</label><select id="ent-time" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"><option>Time 1</option><option>Time 2</option></select></div>
                 <div><label class="text-slate-500">Machine</label><input id="ent-mc" type="text" value="MC1" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
                 <div><label class="text-slate-500">Needle</label><input id="ent-nd" type="text" value="#1" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">SPL #1</label><input id="ent-s1" type="number" step="any" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">SPL #2</label><input id="ent-s2" type="number" step="any" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">SPL #3</label><input id="ent-s3" type="number" step="any" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
+                <div id="ent-samples-grid" class="col-span-2 sm:col-span-3 grid grid-cols-3 sm:grid-cols-5 gap-2 pt-1"></div>
                 <div class="col-span-2 sm:col-span-3 pt-1"><button type="submit" class="w-full py-2 bg-[#10B981] hover:bg-emerald-600 text-white font-semibold rounded-xl" data-i18n="btn_save_eval">Lưu & Phán định</button></div>
                 <div id="entry-msg" class="hidden col-span-2 sm:col-span-3 p-2.5 rounded-xl text-xs font-semibold"></div>
               </form>
@@ -449,7 +415,7 @@
                 <thead class="bg-slate-50 text-slate-600">
                   <tr>
                     <th class="p-2.5">Group</th><th class="p-2.5">Model</th><th class="p-2.5">Item</th><th class="p-2.5">Process</th>
-                    <th class="p-2.5" data-i18n="col_cycle">Chu kỳ</th><th class="p-2.5">Type</th>
+                    <th class="p-2.5">SPL</th><th class="p-2.5" data-i18n="col_cycle">Chu kỳ</th><th class="p-2.5">Type</th>
                     <th class="p-2.5 text-[#F43F5E]">USL</th><th class="p-2.5 text-[#F59E0B]">UCL</th><th class="p-2.5">CL</th><th class="p-2.5 text-[#F59E0B]">LCL</th><th class="p-2.5 text-[#F43F5E]">LSL</th>
                     <th class="p-2.5">Unit</th><th class="p-2.5 admin-col hidden">Action</th>
                   </tr>
@@ -499,8 +465,8 @@
           <label class="font-medium text-slate-600" data-i18n="exp_scope_lbl">Phạm vi dữ liệu</label>
           <select id="ex-scope" onchange="toggleExportFields()" class="w-full mt-1 px-3 py-2 border rounded-xl">
             <option value="current" data-i18n="exp_opt_current">Công đoạn đang xem (theo bộ lọc Chart)</option>
-            <option value="item" data-i18n="exp_opt_item">Theo Item (Bond Weight / Grease Weight / Push Test)</option>
-            <option value="group" data-i18n="exp_opt_group">Theo Nhóm (Bond Auto / Push Test)</option>
+            <option value="item" data-i18n="exp_opt_item">Theo Item</option>
+            <option value="group" data-i18n="exp_opt_group">Theo Nhóm hạng mục</option>
             <option value="all" data-i18n="exp_opt_all">Toàn bộ tất cả công đoạn</option>
           </select>
         </div>
@@ -510,7 +476,7 @@
         </div>
         <div id="ex-group-wrap" class="hidden">
           <label class="font-medium text-slate-600" data-i18n="lbl_group">Nhóm hạng mục</label>
-          <select id="ex-group" class="w-full mt-1 px-3 py-2 border rounded-xl"><option value="Bond Auto">Bond Auto</option><option value="Push Test">Push Test</option></select>
+          <select id="ex-group" class="w-full mt-1 px-3 py-2 border rounded-xl"></select>
         </div>
         <div class="grid grid-cols-2 gap-2">
           <div>
@@ -576,18 +542,72 @@
     </div>
   </div>
 
-  <!-- TRANSFER MODAL -->
+  <!-- TRANSFER MODAL (SMART SYNC) -->
   <div id="transfer-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
-    <div class="p-card max-w-md w-full p-6 space-y-4">
+    <div class="p-card max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
       <h3 class="font-bold text-slate-800" data-i18n="transfer_title">Transfer: Check → Data Monitoring</h3>
-      <p class="text-xs text-slate-500" data-i18n="transfer_desc">Chỉ chuyển các điểm đạt OK (bao gồm After OK). Dòng đã sửa tay bên Data Monitoring được bảo vệ không bị ghi đè.</p>
+      <p class="text-xs text-slate-500" data-i18n="transfer_desc">Chỉ chuyển các điểm đạt OK (bao gồm After OK). Dòng đã sửa tay bên Data Monitoring luôn được khóa bảo vệ.</p>
       <form onsubmit="executeTransfer(event)" class="space-y-3 text-xs">
-        <div><label>Month</label><input id="tr-month" type="month" required class="w-full mt-1 px-3 py-1.5 border rounded-xl" /></div>
-        <div><label>Model</label><select id="tr-model" class="w-full mt-1 px-3 py-1.5 border rounded-xl"></select></div>
-        <div><label>Process (Optional)</label><select id="tr-process" class="w-full mt-1 px-3 py-1.5 border rounded-xl"><option value="">-- All --</option></select></div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="font-medium text-slate-600">Phạm vi thời gian</label>
+            <select id="tr-scope-mode" onchange="onTransferScopeChange()" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white">
+              <option value="date">Ngày cụ thể</option>
+              <option value="range">Khoảng ngày (Từ - Đến)</option>
+              <option value="month" selected>Cả tháng</option>
+            </select>
+          </div>
+          <div>
+            <label class="font-medium text-slate-600">Model</label>
+            <select id="tr-model" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"></select>
+          </div>
+        </div>
+
+        <div id="tr-date-wrap" class="hidden">
+          <label class="font-medium text-slate-600">Chọn ngày</label>
+          <input id="tr-date" type="date" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl" />
+        </div>
+        <div id="tr-range-wrap" class="hidden grid grid-cols-2 gap-2.5">
+          <div><label class="font-medium text-slate-600">Từ ngày</label><input id="tr-start-date" type="date" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl" /></div>
+          <div><label class="font-medium text-slate-600">Đến ngày</label><input id="tr-end-date" type="date" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl" /></div>
+        </div>
+        <div id="tr-month-wrap">
+          <label class="font-medium text-slate-600">Tháng</label>
+          <input id="tr-month" type="month" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="font-medium text-slate-600">Nhóm hạng mục</label>
+            <select id="tr-group" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"><option value="ALL">-- Tất cả --</option></select>
+          </div>
+          <div>
+            <label class="font-medium text-slate-600">Công đoạn / Item</label>
+            <select id="tr-process" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"><option value="">-- Tất cả --</option></select>
+          </div>
+        </div>
+
+        <div>
+          <label class="font-medium text-slate-600 block mb-1.5">Chế độ xử lý dữ liệu đã tồn tại bên Data Monitoring</label>
+          <div class="space-y-1.5">
+            <label class="flex items-start gap-2 p-2.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 cursor-pointer">
+              <input type="radio" name="tr-conflict" value="append_only" class="mt-0.5 text-[#4F46E5]" />
+              <div><div class="font-semibold text-slate-800">Chỉ bổ sung dữ liệu mới (Append Only)</div><div class="text-[11px] text-slate-500">Giữ nguyên các dòng đã có, chỉ thêm những ngày/dòng chưa có bên Data Monitoring.</div></div>
+            </label>
+            <label class="flex items-start gap-2 p-2.5 rounded-xl border border-indigo-200 bg-[#EEF2FF]/40 cursor-pointer">
+              <input type="radio" name="tr-conflict" value="smart_sync" checked class="mt-0.5 text-[#4F46E5]" />
+              <div><div class="font-semibold text-[#4F46E5]">Cập nhật thông minh (Smart Sync — Mặc định)</div><div class="text-[11px] text-slate-500">Thêm mới & cập nhật dòng chưa sửa tay; tuyệt đối giữ nguyên dòng đã sửa tay (Protected).</div></div>
+            </label>
+            <label class="flex items-start gap-2 p-2.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 cursor-pointer">
+              <input type="radio" name="tr-conflict" value="overwrite_unlocked" class="mt-0.5 text-[#4F46E5]" />
+              <div><div class="font-semibold text-slate-800">Ghi đè lại theo phạm vi chọn (Overwrite Unlocked)</div><div class="text-[11px] text-slate-500">Làm mới dữ liệu trong phạm vi chọn nhưng vẫn khóa bảo vệ 100% dòng đã sửa tay.</div></div>
+            </label>
+          </div>
+        </div>
+
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" onclick="closeTransferModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button>
-          <button type="submit" class="px-4 py-2 bg-[#4F46E5] text-white rounded-xl font-semibold" data-i18n="btn_run_transfer">Run Transfer</button>
+          <button type="submit" class="px-4 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white rounded-xl font-semibold" data-i18n="btn_run_transfer">Run Transfer</button>
         </div>
       </form>
     </div>
@@ -599,12 +619,13 @@
       <h3 class="font-bold text-slate-800">Spec & Versioning Configuration</h3>
       <form onsubmit="saveSpec(event)" class="grid grid-cols-2 gap-3 text-xs">
         <input type="hidden" id="sp-id" />
-        <div><label>Model</label><input id="sp-model" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>Group</label><select id="sp-group" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"><option>Bond Auto</option><option>Push Test</option></select></div>
-        <div><label>Item</label><input id="sp-item" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>Process</label><input id="sp-process" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
+        <div><label>Model *</label><input id="sp-model" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
+        <div><label>Nhóm hạng mục *</label><input id="sp-group" list="dl-groups" required placeholder="VD: Bond Auto, Dimension..." class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /><datalist id="dl-groups"></datalist></div>
+        <div><label>Item *</label><input id="sp-item" list="dl-items" required placeholder="VD: Bond Weight, Thickness..." class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /><datalist id="dl-items"></datalist></div>
+        <div><label>Process *</label><input id="sp-process" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label>Type</label><select id="sp-type" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"><option value="2-sided">2-sided</option><option value="1-sided">1-sided</option></select></div>
-        <div><label>Spec Text</label><input id="sp-text" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
+        <div><label class="text-[#4F46E5] font-semibold">Số mẫu (SPL 1–20) *</label><input id="sp-sample-count" type="number" min="1" max="20" value="3" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
+        <div class="col-span-2"><label>Spec Text</label><input id="sp-text" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label class="text-[#F43F5E] font-semibold">USL</label><input id="sp-usl" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label class="text-[#F59E0B] font-semibold">UCL</label><input id="sp-ucl" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label>CL</label><input id="sp-cl" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
@@ -625,22 +646,20 @@
 
   <!-- MEASUREMENT EDIT MODAL -->
   <div id="meas-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
-    <div class="p-card max-w-lg w-full p-6 space-y-4">
+    <div class="p-card max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
       <h3 class="font-bold text-slate-800" data-i18n="edit_meas_title">Chỉnh sửa dữ liệu đo</h3>
       <form onsubmit="saveMeasEdit(event)" class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
         <input type="hidden" id="em-id" />
         <div><label>Date *</label><input id="em-date" type="date" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label>Model *</label><input id="em-model" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>Item *</label><select id="em-item" onchange="syncProcessOptions('em-item', 'em-process')" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"></select></div>
-        <div><label>Process *</label><select id="em-process" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"></select></div>
+        <div><label>Item *</label><select id="em-item" onchange="syncProcessOptions('em-item', 'em-process', onEditMeasProcChange)" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"></select></div>
+        <div><label>Process *</label><select id="em-process" onchange="onEditMeasProcChange()" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"></select></div>
         <div><label>Shift</label><select id="em-shift" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"><option>Day</option><option>Night</option></select></div>
         <div><label>Line *</label><input id="em-line" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label>Time</label><select id="em-time" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"><option>Time 1</option><option>Time 2</option></select></div>
         <div><label>Machine</label><input id="em-mc" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label>Needle</label><input id="em-nd" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>SPL #1</label><input id="em-s1" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>SPL #2</label><input id="em-s2" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>SPL #3</label><input id="em-s3" type="number" step="any" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
+        <div id="em-samples-grid" class="col-span-2 sm:col-span-3 grid grid-cols-3 sm:grid-cols-5 gap-2"></div>
         <div class="col-span-2 sm:col-span-3 flex justify-end gap-2 pt-2"><button type="button" onclick="closeMeasModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button><button type="submit" class="px-4 py-2 bg-[#4F46E5] text-white rounded-xl font-semibold">Save</button></div>
       </form>
     </div>
@@ -648,16 +667,14 @@
 
   <!-- AFTER NG MODAL -->
   <div id="after-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
-    <div class="p-card max-w-md w-full p-6 space-y-4">
+    <div class="p-card max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
       <h3 class="font-bold text-slate-800" data-i18n="after_modal_title">Nhập kết quả After NG</h3>
       <p id="af-info" class="text-xs text-slate-500 bg-slate-50 p-2.5 rounded-xl border"></p>
-      <form onsubmit="saveAfterMeas(event)" class="grid grid-cols-3 gap-3 text-xs">
+      <form onsubmit="saveAfterMeas(event)" class="space-y-3 text-xs">
         <input type="hidden" id="af-id" />
-        <div><label>After #1 *</label><input id="af-s1" type="number" step="any" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>After #2 *</label><input id="af-s2" type="number" step="any" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div><label>After #3 *</label><input id="af-s3" type="number" step="any" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
-        <div class="col-span-3"><label>Action / Note *</label><textarea id="af-note" rows="2" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"></textarea></div>
-        <div class="col-span-3 flex justify-end gap-2 pt-2"><button type="button" onclick="closeAfterModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button><button type="submit" class="px-4 py-2 bg-[#10B981] text-white rounded-xl font-semibold">Save After</button></div>
+        <div id="af-samples-grid" class="grid grid-cols-3 sm:grid-cols-5 gap-2"></div>
+        <div><label>Action / Note *</label><textarea id="af-note" rows="2" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"></textarea></div>
+        <div class="flex justify-end gap-2 pt-2"><button type="button" onclick="closeAfterModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button><button type="submit" class="px-4 py-2 bg-[#10B981] text-white rounded-xl font-semibold">Save After</button></div>
       </form>
     </div>
   </div>
@@ -706,14 +723,14 @@ const I18N = {
     login: "Đăng nhập", register: "Đăng ký", password: "Mật khẩu", full_name: "Họ và tên", create_account: "Tạo tài khoản", logout: "Đăng xuất",
     scope_check: "Check", scope_monitoring: "Data Monitoring", btn_transfer: "Transfer → Data Monitoring",
     nav_dashboard: "Dashboard", nav_daily: "Monitoring Daily", nav_checklist: "Checklist Ngày", nav_entry: "Nhập liệu & Import", nav_specs: "Spec & Lịch sử", nav_users: "Người dùng",
-    lbl_group: "Nhóm hạng mục", opt_all_groups: "Tất cả (Bond Auto & Push Test)", lbl_period: "Chu kỳ", period_month: "Theo Tháng", period_week: "Theo Tuần", period_day: "Theo Ngày",
+    lbl_group: "Nhóm hạng mục", opt_all_groups: "Tất cả nhóm hạng mục", lbl_period: "Chu kỳ", period_month: "Theo Tháng", period_week: "Theo Tuần", period_day: "Theo Ngày",
     lbl_time: "Thời gian", lbl_process: "Công đoạn", lbl_month: "Tháng", lbl_view_mode: "Chế độ xem", view_proc: "Theo Công đoạn", view_line: "Theo Line (1–6)", view_mc: "Theo Machine",
     completeness: "Hoàn thành tháng", leg_full: "Đủ Data", leg_partial: "Thiếu một phần", leg_missing: "Chưa có Data", leg_off: "Ngày nghỉ / Bảo trì",
     kpi_total: "Tổng lượt đo", kpi_okrate: "Tỷ lệ đạt (OK %)", kpi_ng: "Điểm NG", kpi_warn: "Cảnh báo (UCL/LCL)", kpi_avgcpk: "Cpk Trung bình",
     spc_insights_title: "Nhận định Chuyên gia SPC / PQC", alerts_title: "Cảnh báo nổi bật",
     chart_cpk: "So sánh Cpk (1.33 & 1.67)", chart_pareto: "Biểu đồ Pareto (NG & Cảnh báo)", chart_hist: "Histogram Phân phối", chart_lineshift: "Hiệu suất Line × Shift",
     btn_exp_current: "↓ Xuất Excel đang xem", btn_exp_custom: "⚙ Tùy chọn Xuất...", exp_modal_title: "Tùy chọn Xuất Excel", exp_scope_lbl: "Phạm vi dữ liệu",
-    exp_opt_current: "Công đoạn đang xem (theo bộ lọc Chart)", exp_opt_item: "Theo Item (Bond Weight / Grease Weight / Push Test)", exp_opt_group: "Theo Nhóm (Bond Auto / Push Test)", exp_opt_all: "Toàn bộ tất cả công đoạn",
+    exp_opt_current: "Công đoạn đang xem (theo bộ lọc Chart)", exp_opt_item: "Theo Item", exp_opt_group: "Theo Nhóm hạng mục", exp_opt_all: "Toàn bộ tất cả công đoạn",
     exp_all_months: "Xuất tất cả các tháng (File dữ liệu tổng hợp)", btn_download_excel: "Tải Excel", mode_before: "Trước xử lý (Before)", mode_after: "Sau xử lý (After)",
     daily_chart_title: "Biểu đồ xu hướng theo ngày", daily_chart_legend: "Đỏ liền: USL/LSL (nhảy bậc theo ngày hiệu lực) | Vàng đứt: UCL/LCL | Điểm tròn lớn: Min/Max/Avg",
     meas_table_title: "Dữ liệu đo chi tiết", st_all: "Tất cả trạng thái", col_date: "Ngày", col_process: "Công đoạn / Item", col_status: "Phán định", col_detail: "Chi tiết / After", col_action: "Hành động", col_cycle: "Chu kỳ",
@@ -727,14 +744,14 @@ const I18N = {
     login: "Sign In", register: "Sign Up", password: "Password", full_name: "Full Name", create_account: "Create Account", logout: "Logout",
     scope_check: "Check", scope_monitoring: "Data Monitoring", btn_transfer: "Transfer → Data Monitoring",
     nav_dashboard: "Dashboard", nav_daily: "Monitoring Daily", nav_checklist: "Daily Checklist", nav_entry: "Entry & Import", nav_specs: "Specs & Audit", nav_users: "Users",
-    lbl_group: "Item Group", opt_all_groups: "All (Bond Auto & Push Test)", lbl_period: "Period", period_month: "Monthly", period_week: "Weekly", period_day: "Daily",
+    lbl_group: "Item Group", opt_all_groups: "All Item Groups", lbl_period: "Period", period_month: "Monthly", period_week: "Weekly", period_day: "Daily",
     lbl_time: "Time Window", lbl_process: "Process", lbl_month: "Month", lbl_view_mode: "View Mode", view_proc: "By Process", view_line: "By Line (1–6)", view_mc: "By Machine",
     completeness: "Completeness", leg_full: "Full Data", leg_partial: "Partial", leg_missing: "Missing", leg_off: "Off / Maintenance",
     kpi_total: "Total Measurements", kpi_okrate: "OK Rate (%)", kpi_ng: "NG Points", kpi_warn: "Warnings (UCL/LCL)", kpi_avgcpk: "Average Cpk",
     spc_insights_title: "SPC / PQC Expert Insights", alerts_title: "Active Alerts",
     chart_cpk: "Cpk Comparison (1.33 & 1.67)", chart_pareto: "Pareto Chart (NG & Warnings)", chart_hist: "Distribution Histogram", chart_lineshift: "Line × Shift Performance",
     btn_exp_current: "↓ Export Current View", btn_exp_custom: "⚙ Export Options...", exp_modal_title: "Excel Export Options", exp_scope_lbl: "Export Scope",
-    exp_opt_current: "Current Process (with Chart Filters)", exp_opt_item: "By Item (Bond Weight / Grease Weight / Push Test)", exp_opt_group: "By Group (Bond Auto / Push Test)", exp_opt_all: "All Processes (Full Dataset)",
+    exp_opt_current: "Current Process (with Chart Filters)", exp_opt_item: "By Item", exp_opt_group: "By Item Group", exp_opt_all: "All Processes (Full Dataset)",
     exp_all_months: "Export all months (Flat summary workbook)", btn_download_excel: "Download Excel", mode_before: "Before", mode_after: "After",
     daily_chart_title: "Daily Trend Chart", daily_chart_legend: "Solid Red: USL/LSL (stepped by effective date) | Dashed Yellow: UCL/LCL | Large Markers: Min/Max/Avg",
     meas_table_title: "Detailed Measurements", st_all: "All Statuses", col_date: "Date", col_process: "Process / Item", col_status: "Status", col_detail: "Details / After", col_action: "Action", col_cycle: "Control Cycle",
@@ -748,14 +765,14 @@ const I18N = {
     login: "로그인", register: "회원가입", password: "비밀번호", full_name: "성명", create_account: "계정 생성", logout: "로그아웃",
     scope_check: "Check", scope_monitoring: "Data Monitoring", btn_transfer: "Transfer → Data Monitoring",
     nav_dashboard: "대시보드", nav_daily: "일일 모니터링", nav_checklist: "일일 체크리스트", nav_entry: "입력 & 엑셀", nav_specs: "규격 & 이력", nav_users: "사용자",
-    lbl_group: "항목 그룹", opt_all_groups: "전체 (Bond Auto & Push Test)", lbl_period: "기간", period_month: "월간", period_week: "주간", period_day: "일간",
+    lbl_group: "항목 그룹", opt_all_groups: "전체 항목 그룹", lbl_period: "기간", period_month: "월간", period_week: "주간", period_day: "일간",
     lbl_time: "조회 기간", lbl_process: "공정", lbl_month: "월", lbl_view_mode: "보기 모드", view_proc: "공정별", view_line: "Line별 (1–6)", view_mc: "설비별 (MC)",
     completeness: "월간 완료율", leg_full: "입력 완료", leg_partial: "일부 누락", leg_missing: "미입력", leg_off: "휴무 / 보전",
     kpi_total: "총 측정 건수", kpi_okrate: "양품률 (OK %)", kpi_ng: "NG 건수", kpi_warn: "경고 (UCL/LCL)", kpi_avgcpk: "평균 Cpk",
     spc_insights_title: "SPC / PQC 전문가 자동 분석", alerts_title: "주요 이상 알림",
     chart_cpk: "공정별 Cpk 비교 (1.33 & 1.67)", chart_pareto: "파레토 차트", chart_hist: "히스토그램 분포", chart_lineshift: "Line × Shift 성과",
     btn_exp_current: "↓ 현재 화면 엑셀 다운로드", btn_exp_custom: "⚙ 내보내기 옵션...", exp_modal_title: "엑셀 내보내기 옵션", exp_scope_lbl: "데이터 범위",
-    exp_opt_current: "현재 선택 공정 (차트 필터 적용)", exp_opt_item: "항목별 (Bond Weight / Grease Weight / Push Test)", exp_opt_group: "그룹별 (Bond Auto / Push Test)", exp_opt_all: "전체 공정 (모든 데이터)",
+    exp_opt_current: "현재 선택 공정 (차트 필터 적용)", exp_opt_item: "항목별", exp_opt_group: "그룹별", exp_opt_all: "전체 공정 (모든 데이터)",
     exp_all_months: "전체 월 내보내기 (통합 데이터 시트)", btn_download_excel: "엑셀 다운로드", mode_before: "개선 전 (Before)", mode_after: "개선 후 (After)",
     daily_chart_title: "일일 추세 차트", daily_chart_legend: "빨간 실선: USL/LSL (적용일 기준 계단식) | 노란 점선: UCL/LCL | 큰 원형 마커: Min/Max/Avg",
     meas_table_title: "상세 측정 데이터", st_all: "전체 상태", col_date: "날짜", col_process: "공정 / 항목", col_status: "판정", col_detail: "상세 / After", col_action: "작업", col_cycle: "관리 주기",
@@ -799,12 +816,12 @@ function setLang(lang) {
 function setScope(scope) {
   currentScope = scope;
   const isChk = scope === "internal";
-  document.getElementById("scope-internal-btn").className = isChk ? "py-2 rounded-lg transition bg-gradient-to-r from-[#10B981] to-[#0D9488] text-white shadow-sm" : "py-2 rounded-lg transition text-slate-600 hover:text-emerald-700";
-  document.getElementById("scope-customer-btn").className = !isChk ? "py-2 rounded-lg transition bg-gradient-to-r from-[#0D9488] to-[#2563EB] text-white shadow-sm" : "py-2 rounded-lg transition text-slate-600 hover:text-emerald-700";
+  document.getElementById("scope-internal-btn").className = isChk ? "py-2 rounded-lg transition bg-white text-[#4F46E5] shadow-sm font-semibold" : "py-2 rounded-lg transition text-slate-600 hover:text-slate-900";
+  document.getElementById("scope-customer-btn").className = !isChk ? "py-2 rounded-lg transition bg-[#4F46E5] text-white shadow-sm font-semibold" : "py-2 rounded-lg transition text-slate-600 hover:text-slate-900";
   document.getElementById("header-scope-pill").textContent = isChk ? t("scope_check") : t("scope_monitoring");
   document.getElementById("header-scope-pill").className = isChk
-    ? "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#D1FAE5] text-[#047857] border border-emerald-200"
-    : "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-teal-100 text-teal-800 border border-teal-200";
+    ? "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF2FF] text-[#4F46E5] border border-indigo-200"
+    : "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200";
   document.getElementById("before-after-toggle").classList.toggle("hidden", !isChk);
   if (!isChk) chartMode = "before";
 
@@ -880,7 +897,7 @@ function switchTab(tab) {
   ["overview", "daily", "checklist", "entry", "specs", "users"].forEach(tName => {
     document.getElementById(`tab-${tName}`).classList.toggle("hidden", tName !== tab);
     const btn = document.getElementById(`nav-${tName}`);
-    if (btn) btn.className = tName === tab ? "nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold bg-[#D1FAE5]/80 text-[#047857] border border-emerald-200/60 shadow-sm transition" : "nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-slate-600 hover:bg-emerald-50/70 hover:text-emerald-700 transition";
+    if (btn) btn.className = tName === tab ? "nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold bg-[#EEF2FF] text-[#4F46E5] border border-indigo-200/70 transition" : "nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition";
   });
   if (tab === "overview") loadOverview();
   if (tab === "daily") loadDashboard();
@@ -901,6 +918,18 @@ async function enterApp() {
   document.getElementById("btn-transfer-sidebar").classList.toggle("hidden", !isAdmin);
   document.getElementById("audit-log-card").classList.toggle("hidden", !isAdmin);
   document.querySelectorAll(".admin-col").forEach(el => el.classList.toggle("hidden", !isAdmin));
+
+  const dbBadge = document.getElementById("db-status-badge");
+  if (isAdmin && currentUser.db_status) {
+    dbBadge.classList.remove("hidden");
+    const isPg = currentUser.db_status.is_postgres;
+    document.getElementById("db-status-dot").className = `w-2 h-2 rounded-full shrink-0 ${isPg ? 'bg-emerald-500' : 'bg-amber-500'}`;
+    document.getElementById("db-status-text").textContent = isPg
+      ? "DB: PostgreSQL (Lưu vĩnh viễn)"
+      : "DB: SQLite (Tạm thời — cần gắn DATABASE_URL)";
+  } else {
+    dbBadge.classList.add("hidden");
+  }
 
   // Hide inaccessible scopes
   const chkPerm = isAdmin ? "edit" : (currentUser.perm_check || "entry");
@@ -944,6 +973,8 @@ async function loadSpecs() {
   const data = await api("/api/specs");
   allSpecs = data.specs || [];
   const models = [...new Set(allSpecs.map(s => s.model))];
+  const groups = [...new Set(allSpecs.map(s => s.item_group))];
+  const items = [...new Set(allSpecs.map(s => s.item))];
 
   ["dash-model", "ov-model", "tr-model", "chk-model"].forEach(id => {
     const el = document.getElementById(id);
@@ -952,22 +983,34 @@ async function loadSpecs() {
     el.value = cur;
   });
 
+  const ovGrp = document.getElementById("ov-group");
+  const prevOvGrp = ovGrp.value || "ALL";
+  ovGrp.innerHTML = `<option value="ALL">${t("opt_all_groups")}</option>` + groups.map(g => `<option value="${g}">${g}</option>`).join("");
+  if (prevOvGrp === "ALL" || groups.includes(prevOvGrp)) ovGrp.value = prevOvGrp;
+
+  document.getElementById("ex-group").innerHTML = groups.map(g => `<option value="${g}">${g}</option>`).join("");
+  document.getElementById("tr-group").innerHTML = `<option value="ALL">-- Tất cả --</option>` + groups.map(g => `<option value="${g}">${g}</option>`).join("");
+  document.getElementById("dl-groups").innerHTML = groups.map(g => `<option value="${g}">`).join("");
+  document.getElementById("dl-items").innerHTML = items.map(i => `<option value="${i}">`).join("");
+
   populateItemSelect("ov-item", "ov-process");
   populateItemSelect("dash-item", "dash-process");
   populateItemSelect("ent-item", "ent-process");
   populateItemSelect("em-item", "em-process");
+  onEntryProcessChange();
 
-  const items = [...new Set(allSpecs.map(s => s.item))];
   document.getElementById("chk-item").innerHTML = `<option value="">All Items</option>` + items.map(i => `<option value="${i}">${i}</option>`).join("");
 
   const trProc = document.getElementById("tr-process");
-  trProc.innerHTML = `<option value="">-- All --</option>` + allSpecs.map(s => `<option value="${s.item}|||${s.process}">[${s.item}] ${s.process}</option>`).join("");
+  trProc.innerHTML = `<option value="">-- Tất cả --</option>` + allSpecs.map(s => `<option value="${s.item}|||${s.process}">[${s.item}] ${s.process}</option>`).join("");
 
   const isAdmin = currentUser?.role === "admin";
   document.getElementById("specs-tbody").innerHTML = allSpecs.map(s => `
     <tr class="hover:bg-slate-50">
       <td class="p-2.5 font-medium">${s.item_group}</td><td class="p-2.5">${s.model}</td><td class="p-2.5">${s.item}</td>
-      <td class="p-2.5 font-semibold text-slate-900">${s.process}</td><td class="p-2.5 text-slate-500">${s.control_cycle || '-'}</td>
+      <td class="p-2.5 font-semibold text-slate-900">${s.process}</td>
+      <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-[#EEF2FF] text-[#4F46E5] font-semibold">${s.sample_count || 3}</span></td>
+      <td class="p-2.5 text-slate-500">${s.control_cycle || '-'}</td>
       <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-slate-100">${s.spec_type}</span></td>
       <td class="p-2.5 text-[#F43F5E] font-semibold">${s.usl ?? "-"}</td><td class="p-2.5 text-[#F59E0B]">${s.ucl ?? "-"}</td>
       <td class="p-2.5">${s.cl ?? "-"}</td><td class="p-2.5 text-[#F59E0B]">${s.lcl ?? "-"}</td><td class="p-2.5 text-[#F43F5E] font-semibold">${s.lsl}</td>
@@ -1022,14 +1065,55 @@ async function loadOverview() {
   const comp = data.process_comparison || [];
   destroyChart("cpkComp");
   const cpkLabels = comp.map(c => `${c.process} (${c.item === 'Bond Weight' ? 'Bond' : c.item === 'Grease Weight' ? 'Grease' : c.item})`);
+  const cpkWrap = document.getElementById("cpk-chart-wrap");
+  if (cpkWrap) cpkWrap.style.height = `${Math.max(280, comp.length * 24)}px`;
+  const cpkRefLinesPlugin = {
+    id: "cpkRefLines",
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea, scales } = chart;
+      if (!scales.x || !chartArea) return;
+      [
+        { val: 1.33, color: "#F59E0B", dash: [5, 4] },
+        { val: 1.67, color: "#10B981", dash: [4, 4] },
+      ].forEach(ref => {
+        const xPos = scales.x.getPixelForValue(ref.val);
+        if (xPos >= chartArea.left && xPos <= chartArea.right) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.setLineDash(ref.dash);
+          ctx.strokeStyle = ref.color;
+          ctx.lineWidth = 1.6;
+          ctx.moveTo(xPos, chartArea.top);
+          ctx.lineTo(xPos, chartArea.bottom);
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+    }
+  };
   charts.cpkComp = new Chart(document.getElementById("chartCpkComp").getContext("2d"), {
     type: "bar",
-    data: { labels: cpkLabels, datasets: [
-      { label: "Cpk (I-MR)", data: comp.map(c => c.cpk), backgroundColor: comp.map(c => (c.cpk !== null && c.cpk < 1.33) ? "rgba(244, 63, 94, 0.8)" : "rgba(79, 70, 229, 0.78)"), borderRadius: 6 },
-      { type: "line", label: "Target 1.33", data: cpkLabels.map(() => 1.33), borderColor: "#F59E0B", borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0 },
-      { type: "line", label: "Ideal 1.67", data: cpkLabels.map(() => 1.67), borderColor: "#10B981", borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0 },
-    ]},
-    options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } } },
+    data: {
+      labels: cpkLabels,
+      datasets: [{
+        label: "Cpk (I-MR)",
+        data: comp.map(c => c.cpk),
+        backgroundColor: comp.map(c => (c.cpk !== null && c.cpk < 1.33) ? "rgba(244, 63, 94, 0.82)" : "rgba(79, 70, 229, 0.82)"),
+        borderRadius: 4,
+        barThickness: 14,
+      }]
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { beginAtZero: true, grid: { color: "#F1F5F9" } },
+        y: { ticks: { font: { size: 11 }, autoSkip: false }, grid: { display: false } }
+      }
+    },
+    plugins: [cpkRefLinesPlugin],
   });
 
   const par = data.pareto || [];
@@ -1155,15 +1239,20 @@ async function loadMeasurementsTable() {
   document.getElementById("meas-tbody").innerHTML = measCache.map((r, idx) => {
     const zebra = idx % 2 === 1 ? "bg-slate-50/50" : "";
     const rowBg = r.status === "NG" ? "bg-[#FFF1F2]/60" : (r.status === "WARNING" ? "bg-[#FFFBEB]/60" : `${zebra} hover:bg-slate-100/60`);
-    const afterInfo = r.is_improved ? `<div class="mt-1 text-[11px] text-[#10B981] font-medium">After [${r.after_spl_1}, ${r.after_spl_2}, ${r.after_spl_3}] (${r.after_status}) — ${r.action_note}</div>` : "";
+    const sList = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
+    const aList = (r.after_samples && r.after_samples.length) ? r.after_samples : [r.after_spl_1, r.after_spl_2, r.after_spl_3].filter(v => v !== null && v !== undefined);
+    const afterInfo = r.is_improved ? `<div class="mt-1 text-[11px] text-[#10B981] font-medium">After [${aList.join(", ")}] (${r.after_status}) — ${r.action_note}</div>` : "";
     const lockBadge = (currentScope === "customer" && r.is_manual_edited) ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4F46E5] text-[10px] font-semibold">Protected</span>` : "";
+    const s3Cell = sList.length > 3
+      ? `${sList[2] ?? ''} <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold" title="${sList.join(', ')}">+${sList.length - 3}</span>`
+      : (sList[2] ?? '');
     return `
       <tr class="${rowBg}">
         <td class="p-2.5 whitespace-nowrap">${r.measure_date}</td>
         <td class="p-2.5"><div class="font-medium text-slate-800">${r.process}${lockBadge}</div><div class="text-[10px] text-slate-400">${r.item}</div></td>
         <td class="p-2.5">${r.shift}</td><td class="p-2.5">${r.line}</td><td class="p-2.5">${r.time_slot}</td>
         <td class="p-2.5">${r.machine || '-'} / ${r.needle || '-'}</td>
-        <td class="p-2.5 font-mono">${r.spl_1 ?? ''}</td><td class="p-2.5 font-mono">${r.spl_2 ?? ''}</td><td class="p-2.5 font-mono">${r.spl_3 ?? ''}</td>
+        <td class="p-2.5 font-mono">${sList[0] ?? ''}</td><td class="p-2.5 font-mono">${sList[1] ?? ''}</td><td class="p-2.5 font-mono">${s3Cell}</td>
         <td class="p-2.5">${statusBadge(r.status)}</td>
         <td class="p-2.5"><div class="${r.status === 'NG' ? 'text-[#F43F5E]' : 'text-[#F59E0B]'}">${r.ng_details || ''}</div>${afterInfo}</td>
         <td class="p-2.5 space-x-2 whitespace-nowrap">
@@ -1241,18 +1330,92 @@ async function saveChecklistStatus(e) {
   } catch (err) { alert(err.message); }
 }
 
+// ---------- DYNAMIC SAMPLE INPUT HELPERS ----------
+function getSpecSampleCount(model, item, process) {
+  const sp = allSpecs.find(s => s.model === model && s.item === item && s.process === process)
+    || allSpecs.find(s => s.item === item && s.process === process);
+  return Math.max(1, Math.min(20, parseInt(sp?.sample_count || 3)));
+}
+
+function renderDynamicSampleInputs(containerId, prefix, count, values = [], labelPrefix = "SPL") {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return;
+  let html = "";
+  for (let i = 1; i <= count; i++) {
+    const val = (values && values[i - 1] !== undefined && values[i - 1] !== null) ? values[i - 1] : "";
+    html += `<div><label class="text-slate-500">${labelPrefix} #${i}</label><input id="${prefix}-${i}" type="number" step="any" ${i === 1 ? 'required' : ''} value="${val}" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>`;
+  }
+  wrap.innerHTML = html;
+}
+
+function collectDynamicSamples(containerId, prefix) {
+  const inputs = document.querySelectorAll(`#${containerId} input[id^="${prefix}-"]`);
+  const arr = [];
+  inputs.forEach(inp => {
+    const v = inp.value;
+    if (v !== "" && v !== null) arr.push(parseFloat(v));
+  });
+  return arr;
+}
+
+function onEntryProcessChange() {
+  const model = document.getElementById("ent-model").value.trim();
+  const item = document.getElementById("ent-item").value;
+  const proc = document.getElementById("ent-process").value;
+  const n = getSpecSampleCount(model, item, proc);
+  renderDynamicSampleInputs("ent-samples-grid", "ent-s", n, [], "SPL");
+}
+
+function onEditMeasProcChange() {
+  const model = document.getElementById("em-model").value.trim();
+  const item = document.getElementById("em-item").value;
+  const proc = document.getElementById("em-process").value;
+  const n = getSpecSampleCount(model, item, proc);
+  const existing = collectDynamicSamples("em-samples-grid", "em-s");
+  renderDynamicSampleInputs("em-samples-grid", "em-s", Math.max(n, existing.length), existing, "SPL");
+}
+
 // ---------- TRANSFER, EDIT, AFTER, IMPORT, SPEC, USERS ----------
-function openTransferModal() { document.getElementById("transfer-modal").classList.remove("hidden"); }
+function onTransferScopeChange() {
+  const mode = document.getElementById("tr-scope-mode").value;
+  document.getElementById("tr-date-wrap").classList.toggle("hidden", mode !== "date");
+  document.getElementById("tr-range-wrap").classList.toggle("hidden", mode !== "range");
+  document.getElementById("tr-month-wrap").classList.toggle("hidden", mode !== "month");
+}
+function openTransferModal() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (!document.getElementById("tr-date").value) document.getElementById("tr-date").value = today;
+  if (!document.getElementById("tr-start-date").value) document.getElementById("tr-start-date").value = today;
+  if (!document.getElementById("tr-end-date").value) document.getElementById("tr-end-date").value = today;
+  onTransferScopeChange();
+  document.getElementById("transfer-modal").classList.remove("hidden");
+}
 function closeTransferModal() { document.getElementById("transfer-modal").classList.add("hidden"); }
 async function executeTransfer(e) {
   e.preventDefault();
+  const scopeMode = document.getElementById("tr-scope-mode").value;
   const procVal = document.getElementById("tr-process").value;
   const [item, process] = procVal ? procVal.split("|||") : [null, null];
+  const conflictMode = document.querySelector('input[name="tr-conflict"]:checked')?.value || "smart_sync";
   try {
-    const res = await api("/api/transfer", { method: "POST", body: JSON.stringify({ month: document.getElementById("tr-month").value, model: document.getElementById("tr-model").value, item, process }) });
+    const res = await api("/api/transfer", { method: "POST", body: JSON.stringify({
+      scope_mode: scopeMode,
+      month: document.getElementById("tr-month").value,
+      target_date: document.getElementById("tr-date").value,
+      start_date: document.getElementById("tr-start-date").value,
+      end_date: document.getElementById("tr-end-date").value,
+      model: document.getElementById("tr-model").value,
+      item_group: document.getElementById("tr-group").value,
+      item,
+      process,
+      conflict_mode: conflictMode,
+    })});
     closeTransferModal();
-    alert(`Transfer OK!\n+ Inserted: ${res.inserted}\n+ Updated: ${res.updated}\n+ Protected: ${res.skipped_protected}\n+ Skipped NG: ${res.skipped_ng}`);
-    if (currentScope === "customer") loadOverview();
+    alert(`Transfer hoàn tất!\n+ Thêm mới: ${res.inserted}\n+ Cập nhật: ${res.updated}\n+ Đã sửa tay (Khóa bảo vệ): ${res.skipped_protected}\n+ Giữ nguyên (Append Only): ${res.skipped_existing}\n+ Bỏ qua NG: ${res.skipped_ng}`);
+    if (currentScope === "customer") {
+      if (!document.getElementById("tab-overview").classList.contains("hidden")) loadOverview();
+      if (!document.getElementById("tab-daily").classList.contains("hidden")) loadDashboard();
+    }
   } catch (err) { alert(err.message); }
 }
 
@@ -1262,19 +1425,22 @@ function openEditMeas(id) {
   populateItemSelect("em-item", "em-process", r.item, r.process);
   document.getElementById("em-shift").value = r.shift; document.getElementById("em-line").value = r.line; document.getElementById("em-time").value = r.time_slot;
   document.getElementById("em-mc").value = r.machine || ""; document.getElementById("em-nd").value = r.needle || "";
-  document.getElementById("em-s1").value = r.spl_1 ?? ""; document.getElementById("em-s2").value = r.spl_2 ?? ""; document.getElementById("em-s3").value = r.spl_3 ?? "";
+  const vals = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
+  const n = Math.max(getSpecSampleCount(r.model, r.item, r.process), vals.length);
+  renderDynamicSampleInputs("em-samples-grid", "em-s", n, vals, "SPL");
   document.getElementById("meas-modal").classList.remove("hidden");
 }
 function closeMeasModal() { document.getElementById("meas-modal").classList.add("hidden"); }
 async function saveMeasEdit(e) {
-  e.preventDefault(); const id = document.getElementById("em-id").value; const p = v => v === "" ? null : parseFloat(v);
+  e.preventDefault(); const id = document.getElementById("em-id").value;
+  const samples = collectDynamicSamples("em-samples-grid", "em-s");
   try {
     const res = await api(`/api/measurements/${id}`, { method: "PUT", body: JSON.stringify({
       measure_date: document.getElementById("em-date").value, model: document.getElementById("em-model").value.trim(),
       item: document.getElementById("em-item").value, process: document.getElementById("em-process").value,
       shift: document.getElementById("em-shift").value, line: document.getElementById("em-line").value.trim(),
       time_slot: document.getElementById("em-time").value, machine: document.getElementById("em-mc").value.trim(), needle: document.getElementById("em-nd").value.trim(),
-      spl_1: p(document.getElementById("em-s1").value), spl_2: p(document.getElementById("em-s2").value), spl_3: p(document.getElementById("em-s3").value),
+      samples,
     })});
     closeMeasModal(); loadDashboard();
     if (res.is_manual_edited) alert("Saved & Protected from Transfer overwrite!");
@@ -1284,18 +1450,21 @@ async function saveMeasEdit(e) {
 function openAfterModal(id) {
   const r = measCache.find(x => x.id === id); if (!r) return;
   document.getElementById("af-id").value = r.id;
-  document.getElementById("af-info").textContent = `${r.measure_date} | ${r.process} (${r.item}) | ${r.line} | Before: [${r.spl_1}, ${r.spl_2}, ${r.spl_3}]`;
-  document.getElementById("af-s1").value = r.after_spl_1 ?? ""; document.getElementById("af-s2").value = r.after_spl_2 ?? ""; document.getElementById("af-s3").value = r.after_spl_3 ?? "";
+  const bVals = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
+  const aVals = (r.after_samples && r.after_samples.length) ? r.after_samples : [r.after_spl_1, r.after_spl_2, r.after_spl_3].filter(v => v !== null && v !== undefined);
+  document.getElementById("af-info").textContent = `${r.measure_date} | ${r.process} (${r.item}) | ${r.line} | Before: [${bVals.join(", ")}]`;
+  const n = Math.max(getSpecSampleCount(r.model, r.item, r.process), bVals.length, aVals.length);
+  renderDynamicSampleInputs("af-samples-grid", "af-s", n, aVals, "After");
   document.getElementById("af-note").value = r.action_note || "";
   document.getElementById("after-modal").classList.remove("hidden");
 }
 function closeAfterModal() { document.getElementById("after-modal").classList.add("hidden"); }
 async function saveAfterMeas(e) {
   e.preventDefault(); const id = document.getElementById("af-id").value;
+  const afterSamples = collectDynamicSamples("af-samples-grid", "af-s");
   try {
     const res = await api(`/api/measurements/${id}/after`, { method: "PUT", body: JSON.stringify({
-      after_spl_1: parseFloat(document.getElementById("af-s1").value), after_spl_2: parseFloat(document.getElementById("af-s2").value),
-      after_spl_3: parseFloat(document.getElementById("af-s3").value), action_note: document.getElementById("af-note").value,
+      after_samples: afterSamples, action_note: document.getElementById("af-note").value,
     })});
     closeAfterModal(); loadDashboard(); alert(`After Status: ${res.after_status}`);
   } catch (err) { alert(err.message); }
@@ -1374,7 +1543,11 @@ async function previewImport() {
   document.getElementById("import-summary-lbl").textContent = `Valid: ${previewRowsCache.length} | NG: ${data.ng_count} | Errors: ${(data.errors || []).length}`;
   const errBox = document.getElementById("import-errors-box");
   if (data.errors?.length) { errBox.classList.remove("hidden"); errBox.innerHTML = data.errors.map(e => `<div>• ${e}</div>`).join(""); } else errBox.classList.add("hidden");
-  document.getElementById("import-preview-tbody").innerHTML = previewRowsCache.map(r => `<tr><td class="p-2">${r.row_num}</td><td class="p-2">${r.measure_date}</td><td class="p-2">${r.process} (${r.item})</td><td class="p-2">${r.line} / ${r.machine || '-'}</td><td class="p-2">${r.spl_1}</td><td class="p-2">${r.spl_2}</td><td class="p-2">${r.spl_3}</td><td class="p-2">${statusBadge(r.status)}</td><td class="p-2 text-[#F43F5E]">${r.ng_details || ''}</td></tr>`).join("");
+  document.getElementById("import-preview-tbody").innerHTML = previewRowsCache.map(r => {
+    const sArr = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
+    const s3 = sArr.length > 3 ? `${sArr[2] ?? ''} <span class="text-[10px] text-indigo-600 font-semibold">(+${sArr.length - 3})</span>` : (sArr[2] ?? '');
+    return `<tr><td class="p-2">${r.row_num}</td><td class="p-2">${r.measure_date}</td><td class="p-2">${r.process} (${r.item})</td><td class="p-2">${r.line} / ${r.machine || '-'}</td><td class="p-2">${sArr[0] ?? ''}</td><td class="p-2">${sArr[1] ?? ''}</td><td class="p-2">${s3}</td><td class="p-2">${statusBadge(r.status)}</td><td class="p-2 text-[#F43F5E]">${r.ng_details || ''}</td></tr>`;
+  }).join("");
 }
 async function confirmImport() {
   if (!previewRowsCache.length) return;
@@ -1385,13 +1558,14 @@ async function confirmImport() {
 }
 async function submitSingleEntry(e) {
   e.preventDefault();
+  const samples = collectDynamicSamples("ent-samples-grid", "ent-s");
   try {
     const res = await api(`/api/measurements?scope=${currentScope}`, { method: "POST", body: JSON.stringify({
       measure_date: document.getElementById("ent-date").value, model: document.getElementById("ent-model").value,
       item: document.getElementById("ent-item").value, process: document.getElementById("ent-process").value,
       shift: document.getElementById("ent-shift").value, line: document.getElementById("ent-line").value,
       time_slot: document.getElementById("ent-time").value, machine: document.getElementById("ent-mc").value, needle: document.getElementById("ent-nd").value,
-      spl_1: parseFloat(document.getElementById("ent-s1").value), spl_2: parseFloat(document.getElementById("ent-s2").value), spl_3: parseFloat(document.getElementById("ent-s3").value),
+      samples,
     })});
     const msg = document.getElementById("entry-msg"); msg.classList.remove("hidden");
     msg.className = `col-span-2 sm:col-span-3 p-2.5 rounded-xl text-xs font-semibold ${res.status === 'NG' ? 'bg-[#FFF1F2] text-[#F43F5E]' : (res.status === 'WARNING' ? 'bg-[#FFFBEB] text-[#F59E0B]' : 'bg-[#ECFDF5] text-[#10B981]')}`;
@@ -1401,12 +1575,14 @@ async function submitSingleEntry(e) {
 
 function openSpecModal() {
   document.getElementById("sp-id").value = ""; document.getElementById("sp-ucl").value = ""; document.getElementById("sp-lcl").value = "";
+  document.getElementById("sp-sample-count").value = 3;
   document.getElementById("sp-eff").value = new Date().toISOString().slice(0, 10); document.getElementById("sp-reason").value = "";
   document.getElementById("spec-modal").classList.remove("hidden");
 }
 function editSpec(s) {
   document.getElementById("sp-id").value = s.id; document.getElementById("sp-model").value = s.model; document.getElementById("sp-group").value = s.item_group;
   document.getElementById("sp-item").value = s.item; document.getElementById("sp-process").value = s.process; document.getElementById("sp-type").value = s.spec_type;
+  document.getElementById("sp-sample-count").value = s.sample_count || 3;
   document.getElementById("sp-text").value = s.spec_text || ""; document.getElementById("sp-usl").value = s.usl ?? ""; document.getElementById("sp-ucl").value = s.ucl ?? "";
   document.getElementById("sp-cl").value = s.cl ?? ""; document.getElementById("sp-lcl").value = s.lcl ?? ""; document.getElementById("sp-lsl").value = s.lsl;
   document.getElementById("sp-unit").value = s.unit; document.getElementById("sp-cycle").value = s.control_cycle || "2 lần/ca (Time 1, Time 2)";
@@ -1423,7 +1599,8 @@ async function saveSpec(e) {
     await api(id ? `/api/specs/${id}` : "/api/specs", { method: id ? "PUT" : "POST", body: JSON.stringify({
       model: document.getElementById("sp-model").value, item_group: document.getElementById("sp-group").value,
       item: document.getElementById("sp-item").value, process: document.getElementById("sp-process").value,
-      spec_type: document.getElementById("sp-type").value, spec_text: document.getElementById("sp-text").value,
+      spec_type: document.getElementById("sp-type").value, sample_count: parseInt(document.getElementById("sp-sample-count").value || 3),
+      spec_text: document.getElementById("sp-text").value,
       usl: p("sp-usl"), ucl: p("sp-ucl"), cl: p("sp-cl"), lcl: p("sp-lcl"), lsl: parseFloat(document.getElementById("sp-lsl").value),
       control_cycle: document.getElementById("sp-cycle").value, effective_date: document.getElementById("sp-eff").value,
       unit: document.getElementById("sp-unit").value, measure_machine: document.getElementById("sp-mm").value,
