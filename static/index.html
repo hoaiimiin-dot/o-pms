@@ -244,9 +244,16 @@
               <div class="flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm" data-i18n="spc_insights_title">Nhận định Chuyên gia SPC / PQC</h2><span class="text-[11px] px-2.5 py-0.5 rounded-full bg-[#EEF2FF] text-[#4F46E5] font-semibold">Auto SPC</span></div>
               <div id="ov-insights-list" class="space-y-2 text-xs max-h-56 overflow-y-auto"></div>
             </div>
-            <div class="p-card p-4 space-y-2.5">
-              <div class="flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm" data-i18n="alerts_title">Cảnh báo nổi bật</h2><span id="ov-alert-badge" class="px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-slate-100 text-slate-600">0</span></div>
-              <div id="ov-alerts-list" class="space-y-2 text-xs max-h-56 overflow-y-auto"></div>
+            <div class="p-card p-4 space-y-3">
+              <div class="flex items-center justify-between"><h2 class="font-bold text-slate-800 text-sm" data-i18n="alerts_title">Cảnh báo nổi bật</h2><div class="flex items-center gap-2"><span id="ov-plan-comp-badge" class="hidden px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-[#EEF2FF] text-[#4F46E5]">Plan: -</span><span id="ov-alert-badge" class="px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-slate-100 text-slate-600">0</span></div></div>
+              <div id="ov-alerts-list" class="space-y-2 text-xs max-h-40 overflow-y-auto"></div>
+              <div id="ov-plan-alerts-section" class="hidden pt-2.5 border-t border-[#E2E8F0] space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-bold text-[#F43F5E]" data-i18n="plan_alerts_title">Cảnh báo thiếu dữ liệu theo Plan</span>
+                  <span id="ov-plan-alert-count" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-[#FFF1F2] text-[#F43F5E]">0</span>
+                </div>
+                <div id="ov-plan-alerts-list" class="space-y-1.5 text-xs max-h-36 overflow-y-auto"></div>
+              </div>
             </div>
           </div>
 
@@ -329,42 +336,132 @@
           </div>
         </section>
 
-        <!-- TAB 3: CHECKLIST NGÀY -->
+        <!-- TAB 3: CHECKLIST NGÀY & DAILY PLAN -->
         <section id="tab-checklist" class="hidden tab-pane space-y-5">
-          <div class="p-card p-4 flex flex-wrap gap-3 items-end justify-between">
-            <div class="flex flex-wrap gap-3 items-end">
-              <div><label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_month">Tháng</label><input id="chk-month" type="month" onchange="loadChecklist()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50" /></div>
-              <div><label class="block text-xs font-medium text-slate-500 mb-1">Model</label><select id="chk-model" onchange="loadChecklist()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50"></select></div>
-              <div><label class="block text-xs font-medium text-slate-500 mb-1">Item</label><select id="chk-item" onchange="onChecklistItemChange()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50"><option value="">All Items</option></select></div>
-              <div><label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_process">Công đoạn</label><select id="chk-process" onchange="loadChecklist()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50"><option value="">All Processes</option></select></div>
-              <div>
-                <label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_view_mode">Chế độ xem</label>
-                <select id="chk-view" onchange="loadChecklist()" class="px-3 py-1.5 border border-slate-200 rounded-xl text-sm bg-slate-50/50">
-                  <option value="process" data-i18n="view_proc">Theo Công đoạn</option>
-                  <option value="line" data-i18n="view_line">Theo Line (1–6)</option>
-                  <option value="machine" data-i18n="view_mc">Theo Machine</option>
-                </select>
+          <!-- Sub-tabs: Checklist vs Daily Plan -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="inline-flex bg-white border border-[#E2E8F0] p-1 rounded-xl text-xs font-semibold shadow-sm">
+              <button id="chk-subtab-matrix-btn" onclick="switchChecklistSubTab('matrix')" class="px-4 py-2 rounded-lg bg-[#4F46E5] text-white transition" data-i18n="subtab_chk_matrix">Checklist & Đối chiếu</button>
+              <button id="chk-subtab-plan-btn" onclick="switchChecklistSubTab('plan')" class="px-4 py-2 rounded-lg text-slate-600 hover:text-slate-900 transition" data-i18n="subtab_chk_plan">Kế hoạch hoạt động (Plan)</button>
+            </div>
+          </div>
+
+          <!-- SUB-TAB 1: CHECKLIST MATRIX -->
+          <div id="chk-sub-matrix" class="space-y-4">
+            <div class="p-card p-4 flex flex-wrap gap-3 items-end justify-between">
+              <div class="flex flex-wrap gap-3 items-end">
+                <div><label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_month">Tháng</label><input id="chk-month" type="month" onchange="loadChecklist()" class="px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white" /></div>
+                <div><label class="block text-xs font-medium text-slate-500 mb-1">Model</label><select id="chk-model" onchange="loadChecklist()" class="px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"></select></div>
+                <div><label class="block text-xs font-medium text-slate-500 mb-1">Item</label><select id="chk-item" onchange="onChecklistItemChange()" class="px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"><option value="">All Items</option></select></div>
+                <div><label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_process">Công đoạn</label><select id="chk-process" onchange="loadChecklist()" class="px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"><option value="">All Processes</option></select></div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_view_mode">Chế độ xem</label>
+                  <select id="chk-view" onchange="loadChecklist()" class="px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white">
+                    <option value="process" data-i18n="view_proc">Theo Công đoạn</option>
+                    <option value="line" data-i18n="view_line">Theo Line (1–6)</option>
+                    <option value="machine" data-i18n="view_mc">Theo Machine</option>
+                  </select>
+                </div>
+                <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 hover:bg-indigo-50/50 cursor-pointer text-xs font-semibold text-slate-700">
+                  <input id="chk-compare-plan" type="checkbox" onchange="loadChecklist()" class="rounded text-[#4F46E5]" />
+                  <span data-i18n="btn_compare_plan">So sánh với Plan (Plan vs Actual)</span>
+                </label>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <div id="chk-plan-comp-pill" class="hidden px-3 py-1.5 rounded-xl bg-[#ECFDF5] text-[#10B981] border border-emerald-200 font-bold"><span data-i18n="plan_compliance">Tuân thủ Plan</span>: <span id="chk-plan-comp-pct">-</span></div>
+                <div class="px-3 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4F46E5] font-bold"><span data-i18n="completeness">Hoàn thành tháng</span>: <span id="chk-overall-pct">0%</span></div>
               </div>
             </div>
-            <div class="flex items-center gap-3 text-xs">
-              <div class="px-3 py-1.5 rounded-xl bg-[#EEF2FF] text-[#4F46E5] font-bold"><span data-i18n="completeness">Hoàn thành tháng</span>: <span id="chk-overall-pct">0%</span></div>
+
+            <!-- Legend (Work-day mode) -->
+            <div id="chk-legend-work" class="flex flex-wrap gap-3 text-xs font-medium px-1">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#ECFDF5] border border-emerald-400"></span><span data-i18n="leg_full">Đủ Data</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#FFFBEB] border border-amber-400"></span><span data-i18n="leg_partial">Thiếu một phần</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#FFF1F2] border border-rose-300"></span><span data-i18n="leg_missing">Chưa có Data</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-slate-200 border border-slate-400"></span><span data-i18n="leg_off">Ngày nghỉ / Bảo trì</span></span>
+            </div>
+
+            <!-- Legend (Plan vs Actual mode) -->
+            <div id="chk-legend-plan" class="hidden flex flex-wrap gap-3 text-xs font-medium px-1">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#ECFDF5] border border-emerald-500"></span><span data-i18n="leg_plan_match">MATCH (Đúng kế hoạch)</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#FFF1F2] border border-rose-400"></span><span data-i18n="leg_plan_missing">MISSING_DATA (Thiếu Check theo Plan)</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#FFFBEB] border border-amber-400"></span><span data-i18n="leg_plan_unplanned">UNPLANNED_CHECK (Check ngoài kế hoạch)</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-slate-100 border border-slate-300"></span><span data-i18n="leg_plan_off">PLANNED_OFF (Nghỉ theo Plan)</span></span>
+            </div>
+
+            <div class="p-card overflow-hidden">
+              <div class="overflow-x-auto max-h-[600px]">
+                <table class="w-full text-[11px] text-center border-collapse">
+                  <thead id="chk-thead" class="bg-slate-50 text-slate-600 sticky top-0 z-10"></thead>
+                  <tbody id="chk-tbody" class="divide-y divide-slate-100"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <!-- Legend -->
-          <div class="flex flex-wrap gap-3 text-xs font-medium px-1">
-            <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#ECFDF5] border border-emerald-400"></span><span data-i18n="leg_full">Đủ Data</span></span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#FFFBEB] border border-amber-400"></span><span data-i18n="leg_partial">Thiếu một phần</span></span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-[#FFF1F2] border border-rose-300"></span><span data-i18n="leg_missing">Chưa có Data</span></span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-slate-200 border border-slate-400"></span><span data-i18n="leg_off">Ngày nghỉ / Bảo trì</span></span>
-          </div>
+          <!-- SUB-TAB 2: DAILY PRODUCTION PLAN -->
+          <div id="chk-sub-plan" class="hidden space-y-4">
+            <div class="p-card p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-bold text-slate-800 text-sm" data-i18n="plan_grid_title">Ma trận lập Kế hoạch hoạt động (Quick Grid)</h2>
+                <div class="flex flex-wrap gap-2 text-xs">
+                  <a href="/api/plans/template" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold" data-i18n="plan_dl_tpl">↓ Mẫu Plan</a>
+                  <button onclick="exportPlanExcel()" class="px-3 py-1.5 rounded-xl bg-[#ECFDF5] hover:bg-emerald-100 text-[#059669] border border-emerald-200 font-semibold" data-i18n="plan_export">↓ Xuất Plan</button>
+                  <label class="plan-edit-only px-3 py-1.5 rounded-xl bg-[#EEF2FF] hover:bg-indigo-100 text-[#4F46E5] border border-indigo-200 font-semibold cursor-pointer">
+                    <span data-i18n="plan_import">↑ Import Plan</span>
+                    <input id="plan-import-file" type="file" accept=".xlsx" onchange="importPlanExcel(event)" class="hidden" />
+                  </label>
+                </div>
+              </div>
 
-          <div class="p-card overflow-hidden">
-            <div class="overflow-x-auto max-h-[600px]">
-              <table class="w-full text-[11px] text-center border-collapse">
-                <thead id="chk-thead" class="bg-slate-50 text-slate-600 sticky top-0 z-10"></thead>
-                <tbody id="chk-tbody" class="divide-y divide-slate-100"></tbody>
-              </table>
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 items-end text-xs">
+                <div><label class="block text-slate-500 mb-1" data-i18n="plan_from">Từ ngày</label><input id="plan-start" type="date" onchange="loadPlanGrid()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white" /></div>
+                <div><label class="block text-slate-500 mb-1" data-i18n="plan_to">Đến ngày</label><input id="plan-end" type="date" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white" /></div>
+                <div><label class="block text-slate-500 mb-1">Model</label><select id="plan-model" onchange="loadPlanGrid()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"></select></div>
+                <div>
+                  <label class="block text-slate-500 mb-1">Shift</label>
+                  <select id="plan-shift" onchange="loadPlanGrid()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white">
+                    <option value="Day">Day</option>
+                    <option value="Night">Night</option>
+                    <option value="BOTH">Day & Night</option>
+                  </select>
+                </div>
+                <div><label class="block text-slate-500 mb-1" data-i18n="plan_note_lbl">Ghi chú</label><input id="plan-note" placeholder="Chạy bù, bảo trì..." class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white" /></div>
+              </div>
+
+              <div class="plan-edit-only flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E8F0]">
+                <div class="flex flex-wrap gap-2 text-xs">
+                  <button type="button" onclick="toggleAllPlanGrid(true)" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold" data-i18n="plan_select_all">Chọn tất cả</button>
+                  <button type="button" onclick="toggleAllPlanGrid(false)" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold" data-i18n="plan_clear_all">Bỏ chọn tất cả</button>
+                </div>
+                <button type="button" onclick="savePlanGrid()" class="px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm" data-i18n="plan_save_btn">Lưu Plan</button>
+              </div>
+            </div>
+
+            <div class="p-card overflow-hidden">
+              <div class="overflow-x-auto max-h-[520px]">
+                <table class="w-full text-xs text-center border-collapse">
+                  <thead id="plan-grid-thead" class="bg-slate-50 text-slate-600 sticky top-0 z-10"></thead>
+                  <tbody id="plan-grid-tbody" class="divide-y divide-slate-100"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Copy Plan Utility -->
+            <div class="plan-edit-only p-card p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-bold text-slate-800 text-sm" data-i18n="plan_copy_title">Copy Plan từ ngày / tuần trước</h3>
+                <div class="flex gap-2 text-xs">
+                  <button type="button" onclick="presetCopyPlan('yesterday')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium">Hôm qua → Hôm nay</button>
+                  <button type="button" onclick="presetCopyPlan('lastweek')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium">Tuần trước → Tuần này</button>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end text-xs">
+                <div><label class="block text-slate-500 mb-1">Nguồn: Từ ngày</label><input id="plan-copy-s1" type="date" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl" /></div>
+                <div><label class="block text-slate-500 mb-1">Nguồn: Đến ngày</label><input id="plan-copy-s2" type="date" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl" /></div>
+                <div><label class="block text-slate-500 mb-1">Đích: Bắt đầu từ ngày</label><input id="plan-copy-t1" type="date" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl" /></div>
+                <div><button type="button" onclick="executeCopyPlan()" class="w-full py-2 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white font-semibold" data-i18n="plan_copy_btn">Copy Plan</button></div>
+              </div>
             </div>
           </div>
         </section>
@@ -716,6 +813,18 @@
     </div>
   </div>
 
+  <!-- PLAN VS ACTUAL CELL DETAIL MODAL -->
+  <div id="plan-detail-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
+    <div class="p-card max-w-lg w-full p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-slate-800 text-sm">Chi tiết Đối chiếu Plan vs Actual</h3>
+        <button onclick="document.getElementById('plan-detail-modal').classList.add('hidden')" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+      <p id="pdm-info" class="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-[#E2E8F0] font-medium"></p>
+      <div id="pdm-list" class="space-y-2 text-xs"></div>
+    </div>
+  </div>
+
 <script>
 const I18N = {
   vi: {
@@ -737,7 +846,12 @@ const I18N = {
     import_title: "1. Import từ file Excel", dl_template: "↓ Tải file mẫu", import_desc: "Upload file Excel dạng bảng phẳng.", btn_preview: "Kiểm tra & Preview", manual_title: "2. Nhập liệu trực tiếp", btn_save_eval: "Lưu & Phán định", btn_confirm_import: "Xác nhận Lưu",
     specs_title: "Danh mục Spec quản lý", audit_title: "Lịch sử quản lý thay đổi (Audit Log — Chỉ Admin)", users_title: "Quản lý Người dùng & Phân quyền",
     transfer_title: "Transfer: Check → Data Monitoring", transfer_desc: "Chỉ chuyển điểm đạt OK (bao gồm After OK). Dòng đã sửa tay bên Data Monitoring được bảo vệ không bị ghi đè.", btn_run_transfer: "Thực hiện Transfer",
-    edit_meas_title: "Chỉnh sửa dữ liệu đo", after_modal_title: "Nhập kết quả đo lại (After NG)", chk_modal_title: "Xác nhận trạng thái ngày", no_alerts: "Không có công đoạn nào bị NG hoặc vượt UCL/LCL."
+    edit_meas_title: "Chỉnh sửa dữ liệu đo", after_modal_title: "Nhập kết quả đo lại (After NG)", chk_modal_title: "Xác nhận trạng thái ngày", no_alerts: "Không có công đoạn nào bị NG hoặc vượt UCL/LCL.",
+    subtab_chk_matrix: "Checklist & Đối chiếu", subtab_chk_plan: "Kế hoạch hoạt động (Plan)", btn_compare_plan: "So sánh với Plan (Plan vs Actual)", plan_compliance: "Tuân thủ Plan",
+    leg_plan_match: "MATCH (Đúng kế hoạch)", leg_plan_missing: "MISSING_DATA (Thiếu Check theo Plan)", leg_plan_unplanned: "UNPLANNED_CHECK (Check ngoài kế hoạch)", leg_plan_off: "PLANNED_OFF (Nghỉ theo Plan)",
+    plan_grid_title: "Ma trận lập Kế hoạch hoạt động (Quick Grid)", plan_dl_tpl: "↓ Mẫu Plan", plan_export: "↓ Xuất Plan", plan_import: "↑ Import Plan",
+    plan_from: "Từ ngày", plan_to: "Đến ngày", plan_note_lbl: "Ghi chú", plan_select_all: "Chọn tất cả", plan_clear_all: "Bỏ chọn tất cả", plan_save_btn: "Lưu Plan",
+    plan_copy_title: "Copy Plan từ ngày / tuần trước", plan_copy_btn: "Copy Plan", plan_alerts_title: "Cảnh báo thiếu dữ liệu theo Plan"
   },
   en: {
     app_title: "O-PMS Monitoring System", app_subtitle: "Optrontec Vina PQC & SPC Management",
@@ -758,7 +872,12 @@ const I18N = {
     import_title: "1. Excel Import", dl_template: "↓ Template", import_desc: "Upload flat Excel table.", btn_preview: "Validate & Preview", manual_title: "2. Direct Entry", btn_save_eval: "Save & Evaluate", btn_confirm_import: "Confirm & Save",
     specs_title: "Master Specs", audit_title: "Audit Log (Admin Only)", users_title: "User & RBAC Management",
     transfer_title: "Transfer: Check → Data Monitoring", transfer_desc: "Transfers only OK (including After OK). Manually edited rows in Data Monitoring are protected.", btn_run_transfer: "Run Transfer",
-    edit_meas_title: "Edit Measurement", after_modal_title: "Enter After NG Measurement", chk_modal_title: "Confirm Working Day Status", no_alerts: "No processes with NG or UCL/LCL warnings."
+    edit_meas_title: "Edit Measurement", after_modal_title: "Enter After NG Measurement", chk_modal_title: "Confirm Working Day Status", no_alerts: "No processes with NG or UCL/LCL warnings.",
+    subtab_chk_matrix: "Checklist & Comparison", subtab_chk_plan: "Daily Production Plan", btn_compare_plan: "Compare with Plan (Plan vs Actual)", plan_compliance: "Plan Compliance",
+    leg_plan_match: "MATCH (On Plan)", leg_plan_missing: "MISSING_DATA (Missing Check)", leg_plan_unplanned: "UNPLANNED_CHECK (Unplanned)", leg_plan_off: "PLANNED_OFF (Planned Off)",
+    plan_grid_title: "Daily Production Plan Matrix (Quick Grid)", plan_dl_tpl: "↓ Plan Template", plan_export: "↓ Export Plan", plan_import: "↑ Import Plan",
+    plan_from: "From Date", plan_to: "To Date", plan_note_lbl: "Note", plan_select_all: "Select All", plan_clear_all: "Clear All", plan_save_btn: "Save Plan",
+    plan_copy_title: "Copy Plan from Previous Day / Week", plan_copy_btn: "Copy Plan", plan_alerts_title: "Missing Check Alerts (By Plan)"
   },
   ko: {
     app_title: "O-PMS 모니터링 시스템", app_subtitle: "옵트론텍 비나 PQC & SPC 공정관리",
@@ -779,7 +898,12 @@ const I18N = {
     import_title: "1. 엑셀 업로드", dl_template: "↓ 표준 양식", import_desc: "단일 시트 엑셀 파일을 업로드하세요.", btn_preview: "검증 및 미리보기", manual_title: "2. 직접 입력", btn_save_eval: "저장 및 판정", btn_confirm_import: "저장 확정",
     specs_title: "마스터 규격 관리", audit_title: "변경 이력 (관리자 전용)", users_title: "사용자 및 권한 관리",
     transfer_title: "Transfer: Check → Data Monitoring", transfer_desc: "OK 판정 데이터(개선 후 OK 포함)만 전송됩니다. 수동 수정된 행은 보호됩니다.", btn_run_transfer: "전송 실행",
-    edit_meas_title: "측정 데이터 수정", after_modal_title: "조치 후 재측정 입력 (After NG)", chk_modal_title: "작업일 상태 확인", no_alerts: "NG 또는 UCL/LCL 경고 공정이 없습니다."
+    edit_meas_title: "측정 데이터 수정", after_modal_title: "조치 후 재측정 입력 (After NG)", chk_modal_title: "작업일 상태 확인", no_alerts: "NG 또는 UCL/LCL 경고 공정이 없습니다.",
+    subtab_chk_matrix: "체크리스트 & 계획 대비", subtab_chk_plan: "일일 가동 계획 (Plan)", btn_compare_plan: "Plan 대비 비교 (Plan vs Actual)", plan_compliance: "Plan 준수율",
+    leg_plan_match: "MATCH (계획 일치)", leg_plan_missing: "MISSING_DATA (계획 대비 미입력)", leg_plan_unplanned: "UNPLANNED_CHECK (계획 외 입력)", leg_plan_off: "PLANNED_OFF (계획 휴무)",
+    plan_grid_title: "일일 가동 계획 매트릭스 (Quick Grid)", plan_dl_tpl: "↓ Plan 양식", plan_export: "↓ Plan 내보내기", plan_import: "↑ Plan 업로드",
+    plan_from: "시작일", plan_to: "종료일", plan_note_lbl: "비고", plan_select_all: "전체 선택", plan_clear_all: "전체 해제", plan_save_btn: "Plan 저장",
+    plan_copy_title: "이전 일/주 Plan 복사", plan_copy_btn: "Plan 복사", plan_alerts_title: "Plan 대비 PQC 미입력 경고"
   }
 };
 
@@ -976,8 +1100,9 @@ async function loadSpecs() {
   const groups = [...new Set(allSpecs.map(s => s.item_group))];
   const items = [...new Set(allSpecs.map(s => s.item))];
 
-  ["dash-model", "ov-model", "tr-model", "chk-model"].forEach(id => {
+  ["dash-model", "ov-model", "tr-model", "chk-model", "plan-model"].forEach(id => {
     const el = document.getElementById(id);
+    if (!el) return;
     const cur = el.value || models[0] || "SO1C34";
     el.innerHTML = models.map(m => `<option value="${m}">${m}</option>`).join("");
     el.value = cur;
@@ -1061,6 +1186,31 @@ async function loadOverview() {
         <div class="flex justify-between font-semibold"><span>[${a.item_group}] ${a.process} (${a.item})</span><span>${a.ng_count} NG / ${a.warning_count} Warn</span></div>
         <div class="text-[11px] text-slate-600 mt-1">${a.latest_date}: ${a.latest_details}</div>
       </div>`).join("");
+
+  const pAlerts = data.plan_alerts || [];
+  const pComp = data.plan_compliance_pct;
+  const pCompBadge = document.getElementById("ov-plan-comp-badge");
+  if (pComp !== null && pComp !== undefined) {
+    pCompBadge.classList.remove("hidden");
+    pCompBadge.textContent = `Plan: ${pComp}%`;
+  } else {
+    pCompBadge.classList.add("hidden");
+  }
+  const pSec = document.getElementById("ov-plan-alerts-section");
+  if (pAlerts.length > 0) {
+    pSec.classList.remove("hidden");
+    document.getElementById("ov-plan-alert-count").textContent = pAlerts.length;
+    document.getElementById("ov-plan-alerts-list").innerHTML = pAlerts.slice(0, 30).map(pa => `
+      <div class="p-2.5 rounded-xl border border-rose-200 bg-[#FFF1F2]/60 flex items-center justify-between gap-2">
+        <div>
+          <span class="font-semibold text-slate-800">${pa.plan_date}</span> • <span class="font-semibold text-[#F43F5E]">${pa.process}</span> (${pa.line} / ${pa.shift})
+          <div class="text-[11px] text-slate-600">${pa.detail}${pa.note ? ' — ' + pa.note : ''}</div>
+        </div>
+        <span class="px-2 py-0.5 rounded bg-rose-100 text-[#F43F5E] font-bold text-[10px] shrink-0">MISSING</span>
+      </div>`).join("");
+  } else {
+    pSec.classList.add("hidden");
+  }
 
   const comp = data.process_comparison || [];
   destroyChart("cpkComp");
@@ -1263,7 +1413,167 @@ async function loadMeasurementsTable() {
   }).join("");
 }
 
-// ---------- TAB 3: CHECKLIST NGÀY ----------
+// ---------- TAB 3: CHECKLIST NGÀY & DAILY PLAN ----------
+let chkCellsCache = {};
+
+function switchChecklistSubTab(sub) {
+  const isMat = sub === "matrix";
+  document.getElementById("chk-sub-matrix").classList.toggle("hidden", !isMat);
+  document.getElementById("chk-sub-plan").classList.toggle("hidden", isMat);
+  document.getElementById("chk-subtab-matrix-btn").className = isMat
+    ? "px-4 py-2 rounded-lg bg-[#4F46E5] text-white transition"
+    : "px-4 py-2 rounded-lg text-slate-600 hover:text-slate-900 transition";
+  document.getElementById("chk-subtab-plan-btn").className = !isMat
+    ? "px-4 py-2 rounded-lg bg-[#4F46E5] text-white transition"
+    : "px-4 py-2 rounded-lg text-slate-600 hover:text-slate-900 transition";
+  if (isMat) loadChecklist();
+  else initPlanTab();
+}
+
+function canEditPlan() {
+  if (!currentUser) return false;
+  if (currentUser.role === "admin") return true;
+  const p = currentUser.perm_check || "entry";
+  return p === "entry" || p === "edit";
+}
+
+function initPlanTab() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (!document.getElementById("plan-start").value) document.getElementById("plan-start").value = today;
+  if (!document.getElementById("plan-end").value) document.getElementById("plan-end").value = today;
+  if (!document.getElementById("plan-copy-s1").value) presetCopyPlan("yesterday");
+  const editable = canEditPlan();
+  document.querySelectorAll(".plan-edit-only").forEach(el => el.classList.toggle("hidden", !editable));
+  loadPlanGrid();
+}
+
+function getPlanGridMeta() {
+  const model = document.getElementById("plan-model").value;
+  const specs = allSpecs.filter(s => s.model === model);
+  const procs = [];
+  const seenP = new Set();
+  const linesSet = new Set(["Line 1", "Line 2", "Line 3", "Line 4", "Line 5", "Line 6"]);
+  specs.forEach(s => {
+    if (!seenP.has(s.process)) { seenP.add(s.process); procs.push(s); }
+    (s.lines_csv || "").split(",").map(x => x.trim()).filter(Boolean).forEach(l => linesSet.add(l));
+  });
+  return { model, procs, lines: [...linesSet].sort() };
+}
+
+async function loadPlanGrid() {
+  const start = document.getElementById("plan-start").value;
+  const model = document.getElementById("plan-model").value;
+  const shiftSel = document.getElementById("plan-shift").value;
+  if (!start || !model) return;
+
+  const { procs, lines } = getPlanGridMeta();
+  const qs = new URLSearchParams({ start_date: start, end_date: start, model });
+  if (shiftSel !== "BOTH") qs.set("shift", shiftSel);
+  const data = await api(`/api/plans?${qs.toString()}`);
+  const activeMap = {};
+  (data.plans || []).forEach(p => {
+    const k = `${p.process}|||${p.line}`;
+    if (p.is_active === 1) activeMap[k] = true;
+  });
+
+  const editable = canEditPlan();
+  document.getElementById("plan-grid-thead").innerHTML = `<tr><th class="p-2.5 text-left min-w-[200px] sticky left-0 bg-slate-50 z-20">Công đoạn (Process)</th>` +
+    lines.map(l => `<th class="p-2 min-w-[80px]">${l}</th>`).join("") + `</tr>`;
+
+  document.getElementById("plan-grid-tbody").innerHTML = procs.map(sp => {
+    const tds = lines.map(ln => {
+      const spLines = (sp.lines_csv || "").split(",").map(x => x.trim());
+      const supported = !spLines.length || spLines.includes(ln);
+      const checked = activeMap[`${sp.process}|||${ln}`] ? "checked" : "";
+      if (!supported) return `<td class="p-2 bg-slate-50 text-slate-300">-</td>`;
+      return `<td class="p-2"><input type="checkbox" class="plan-cell-cb w-4 h-4 rounded text-[#4F46E5] cursor-pointer" data-process="${sp.process}" data-item="${sp.item}" data-line="${ln}" ${checked} ${editable ? "" : "disabled"} /></td>`;
+    }).join("");
+    return `<tr class="hover:bg-slate-50"><td class="p-2.5 text-left sticky left-0 bg-white border-r border-slate-100 z-10"><div class="font-semibold text-slate-800">${sp.process}</div><div class="text-[10px] text-slate-400">${sp.item_group} • ${sp.item}</div></td>${tds}</tr>`;
+  }).join("");
+}
+
+function toggleAllPlanGrid(state) {
+  document.querySelectorAll(".plan-cell-cb:not(:disabled)").forEach(cb => { cb.checked = state; });
+}
+
+async function savePlanGrid() {
+  const start_date = document.getElementById("plan-start").value;
+  const end_date = document.getElementById("plan-end").value || start_date;
+  const model = document.getElementById("plan-model").value;
+  const shiftSel = document.getElementById("plan-shift").value;
+  const note = document.getElementById("plan-note").value;
+  const shifts = shiftSel === "BOTH" ? ["Day", "Night"] : [shiftSel];
+  const items = [];
+  document.querySelectorAll(".plan-cell-cb").forEach(cb => {
+    items.push({
+      process: cb.dataset.process,
+      item: cb.dataset.item || "",
+      line: cb.dataset.line,
+      machine: "ALL",
+      is_active: cb.checked ? 1 : 0,
+      note,
+    });
+  });
+  try {
+    const res = await api("/api/plans/bulk", { method: "POST", body: JSON.stringify({ start_date, end_date, model, shifts, items }) });
+    alert(`Đã lưu kế hoạch hoạt động (${res.saved} ô)!`);
+  } catch (err) { alert(err.message); }
+}
+
+function presetCopyPlan(kind) {
+  const today = new Date();
+  const fmt = d => d.toISOString().slice(0, 10);
+  if (kind === "yesterday") {
+    const yest = new Date(today); yest.setDate(today.getDate() - 1);
+    document.getElementById("plan-copy-s1").value = fmt(yest);
+    document.getElementById("plan-copy-s2").value = fmt(yest);
+    document.getElementById("plan-copy-t1").value = fmt(today);
+  } else {
+    const day = today.getDay() || 7;
+    const monThis = new Date(today); monThis.setDate(today.getDate() - day + 1);
+    const monLast = new Date(monThis); monLast.setDate(monThis.getDate() - 7);
+    const sunLast = new Date(monLast); sunLast.setDate(monLast.getDate() + 6);
+    document.getElementById("plan-copy-s1").value = fmt(monLast);
+    document.getElementById("plan-copy-s2").value = fmt(sunLast);
+    document.getElementById("plan-copy-t1").value = fmt(monThis);
+  }
+}
+
+async function executeCopyPlan() {
+  try {
+    const res = await api("/api/plans/copy", { method: "POST", body: JSON.stringify({
+      source_start: document.getElementById("plan-copy-s1").value,
+      source_end: document.getElementById("plan-copy-s2").value,
+      target_start: document.getElementById("plan-copy-t1").value,
+      model: document.getElementById("plan-model").value,
+    })});
+    alert(`Đã copy thành công ${res.copied} dòng Plan!`);
+    loadPlanGrid();
+  } catch (err) { alert(err.message); }
+}
+
+function exportPlanExcel() {
+  const start = document.getElementById("plan-start").value;
+  const end = document.getElementById("plan-end").value || start;
+  const model = document.getElementById("plan-model").value;
+  window.location.href = `/api/plans/export?model=${encodeURIComponent(model)}&start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(end)}`;
+}
+
+async function importPlanExcel(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const res = await fetch("/api/plans/import", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Import failed");
+    alert(`Import Plan thành công: ${data.saved} dòng!` + (data.errors?.length ? `\nLỗi bỏ qua: ${data.errors.join("; ")}` : ""));
+    loadPlanGrid();
+  } catch (err) { alert(err.message); }
+  e.target.value = "";
+}
+
 function onChecklistItemChange() {
   const it = document.getElementById("chk-item").value;
   const procs = it ? allSpecs.filter(s => s.item === it).map(s => s.process) : [...new Set(allSpecs.map(s => s.process))];
@@ -1275,15 +1585,29 @@ async function loadChecklist() {
   const month = document.getElementById("chk-month").value, model = document.getElementById("chk-model").value;
   const item = document.getElementById("chk-item").value, process = document.getElementById("chk-process").value;
   const viewMode = document.getElementById("chk-view").value;
+  const comparePlan = document.getElementById("chk-compare-plan").checked;
   if (!month || !model) return;
 
-  const qs = new URLSearchParams({ scope: currentScope, month, model, view_mode: viewMode });
+  document.getElementById("chk-legend-work").classList.toggle("hidden", comparePlan);
+  document.getElementById("chk-legend-plan").classList.toggle("hidden", !comparePlan);
+
+  const qs = new URLSearchParams({ scope: currentScope, month, model, view_mode: viewMode, compare_plan: comparePlan ? "true" : "false" });
   if (item) qs.set("item", item);
   if (process) qs.set("process", process);
 
   const data = await api(`/api/checklist?${qs.toString()}`);
   document.getElementById("chk-overall-pct").textContent = `${data.overall_completeness}%`;
+
+  const pPill = document.getElementById("chk-plan-comp-pill");
+  if (comparePlan && data.plan_compliance_pct !== null && data.plan_compliance_pct !== undefined) {
+    pPill.classList.remove("hidden");
+    document.getElementById("chk-plan-comp-pct").textContent = `${data.plan_compliance_pct}%`;
+  } else {
+    pPill.classList.add("hidden");
+  }
+
   const days = data.days_in_month;
+  chkCellsCache = {};
 
   let headHtml = `<tr><th class="p-2.5 text-left min-w-[200px] sticky left-0 bg-slate-50 z-20">Hạng mục / Công đoạn</th><th class="p-2">%</th>`;
   for (let d = 1; d <= days; d++) headHtml += `<th class="p-1.5 min-w-[34px]">${d}</th>`;
@@ -1295,15 +1619,49 @@ async function loadChecklist() {
     tds += `<td class="p-2 font-bold ${row.completeness_pct >= 90 ? 'text-[#10B981]' : 'text-[#F59E0B]'}">${row.completeness_pct}%</td>`;
     for (let d = 1; d <= days; d++) {
       const c = row.cells[d];
+      const cellId = `${row.scope_key}__${d}`;
+      chkCellsCache[cellId] = { row, c };
+
       let bg = "bg-[#FFF1F2] text-[#F43F5E]", txt = "0";
-      if (c.state === "FULL") { bg = "bg-[#ECFDF5] text-[#10B981] font-bold"; txt = c.actual; }
-      else if (c.state === "PARTIAL") { bg = "bg-[#FFFBEB] text-[#F59E0B] font-bold"; txt = c.actual; }
-      else if (c.state === "OFF") { bg = "bg-slate-200 text-slate-500"; txt = "OFF"; }
-      else if (c.state === "MAINTENANCE") { bg = "bg-slate-300 text-slate-700"; txt = "MNT"; }
-      tds += `<td onclick="openChkModal('${c.date}', '${row.scope_key}', '${row.label}', '${c.work_status}', '${(c.note || '').replace(/'/g, '')}')" title="${c.date}: ${c.actual}/${c.expected} (${c.work_status}) ${c.note}" class="p-1 cursor-pointer hover:ring-2 hover:ring-indigo-400 transition ${bg}">${txt}</td>`;
+      if (comparePlan) {
+        if (c.state === "MATCH") { bg = "bg-[#ECFDF5] text-[#10B981] font-bold"; txt = c.actual; }
+        else if (c.state === "MISSING_DATA") { bg = "bg-[#FFF1F2] text-[#F43F5E] font-bold"; txt = "!"; }
+        else if (c.state === "UNPLANNED_CHECK") { bg = "bg-[#FFFBEB] text-[#F59E0B] font-bold"; txt = c.actual; }
+        else { bg = "bg-slate-100 text-slate-400"; txt = "-"; }
+        const tip = (c.plan_details || []).map(pd => `${pd.line} (${pd.shift}): ${pd.status} — ${pd.note}`).join("\n") || "Nghỉ theo Plan";
+        tds += `<td onclick="openPlanDetailModal('${cellId}')" title="${c.date}\n${tip}" class="p-1 cursor-pointer hover:ring-2 hover:ring-indigo-400 transition ${bg}">${txt}</td>`;
+      } else {
+        if (c.state === "FULL") { bg = "bg-[#ECFDF5] text-[#10B981] font-bold"; txt = c.actual; }
+        else if (c.state === "PARTIAL") { bg = "bg-[#FFFBEB] text-[#F59E0B] font-bold"; txt = c.actual; }
+        else if (c.state === "OFF") { bg = "bg-slate-200 text-slate-500"; txt = "OFF"; }
+        else if (c.state === "MAINTENANCE") { bg = "bg-slate-300 text-slate-700"; txt = "MNT"; }
+        tds += `<td onclick="openChkModal('${c.date}', '${row.scope_key}', '${row.label}', '${c.work_status}', '${(c.note || '').replace(/'/g, '')}')" title="${c.date}: ${c.actual}/${c.expected} (${c.work_status}) ${c.note}" class="p-1 cursor-pointer hover:ring-2 hover:ring-indigo-400 transition ${bg}">${txt}</td>`;
+      }
     }
     return `<tr>${tds}</tr>`;
   }).join("");
+}
+
+function openPlanDetailModal(cellId) {
+  const item = chkCellsCache[cellId];
+  if (!item) return;
+  const { row, c } = item;
+  document.getElementById("pdm-info").textContent = `${c.date} | ${row.label} (${row.sublabel}) | Trạng thái: ${c.state}`;
+  const details = c.plan_details || [];
+  document.getElementById("pdm-list").innerHTML = !details.length
+    ? `<div class="p-4 rounded-xl bg-slate-50 text-slate-500 text-center">Không có lịch chạy theo Plan và không có dữ liệu Check (PLANNED_OFF).</div>`
+    : details.map(pd => {
+        const badge = pd.status === "MATCH"
+          ? `<span class="px-2 py-0.5 rounded bg-[#ECFDF5] text-[#10B981] font-bold">MATCH</span>`
+          : pd.status === "MISSING_DATA"
+          ? `<span class="px-2 py-0.5 rounded bg-[#FFF1F2] text-[#F43F5E] font-bold">MISSING_DATA</span>`
+          : `<span class="px-2 py-0.5 rounded bg-[#FFFBEB] text-[#F59E0B] font-bold">UNPLANNED_CHECK</span>`;
+        return `<div class="p-2.5 rounded-xl border border-[#E2E8F0] flex items-center justify-between gap-2">
+          <div><span class="font-semibold text-slate-800">${pd.line} — ${pd.shift}</span> <span class="text-slate-400">(${pd.actual} lượt đo)</span><div class="text-[11px] text-slate-600">${pd.note}</div></div>
+          ${badge}
+        </div>`;
+      }).join("");
+  document.getElementById("plan-detail-modal").classList.remove("hidden");
 }
 
 function openChkModal(dateStr, scopeKey, label, wStatus, note) {

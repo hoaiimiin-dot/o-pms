@@ -256,6 +256,24 @@ def init_db():
     """)
 
     conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS production_plans (
+        id {pk},
+        plan_date TEXT NOT NULL,
+        model TEXT NOT NULL,
+        item TEXT DEFAULT '',
+        process TEXT NOT NULL,
+        line TEXT NOT NULL,
+        shift TEXT NOT NULL DEFAULT 'Day',
+        machine TEXT NOT NULL DEFAULT 'ALL',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        note TEXT DEFAULT '',
+        updated_by TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(plan_date, model, process, line, shift, machine)
+    )
+    """)
+
+    conn.execute(f"""
     CREATE TABLE IF NOT EXISTS audit_logs (
         id {pk},
         changed_at TEXT NOT NULL,
@@ -329,6 +347,7 @@ def init_db():
     # Safe indexes for fast lookup & Transfer deduplication
     conn.execute("CREATE INDEX IF NOT EXISTS idx_meas_scope_date ON measurements(system_scope, measure_date)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_meas_record_key ON measurements(system_scope, record_key)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_plan_date_model ON production_plans(plan_date, model)")
 
     # Migrate legacy spl_1..spl_3 -> samples_json & record_key without touching existing customer edits
     legacy_rows = conn.execute(

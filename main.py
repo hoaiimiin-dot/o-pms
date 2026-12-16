@@ -14,7 +14,10 @@ from database import (
     get_db_status, extract_samples, samples_to_legacy, build_record_key,
 )
 from spc_engine import evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr, compute_histogram, generate_spc_insights
-from excel_io import generate_import_template_bytes, parse_import_excel, export_monitoring_excel, export_all_data_flat_excel
+from excel_io import (
+    generate_import_template_bytes, parse_import_excel, export_monitoring_excel, export_all_data_flat_excel,
+    generate_plan_template_bytes, export_plans_excel, parse_plan_excel,
+)
 
 SECRET_KEY = os.environ.get("PQC_SECRET_KEY", "pqc-monitoring-dev-secret-change-in-prod")
 SERIALIZER = URLSafeTimedSerializer(SECRET_KEY)
@@ -212,6 +215,31 @@ class WorkStatusReq(BaseModel):
     note: str = ""
 
 
+class PlanCellReq(BaseModel):
+    process: str
+    line: str
+    item: str = ""
+    machine: str = "ALL"
+    is_active: int = 1
+    note: str = ""
+
+
+class PlanBulkReq(BaseModel):
+    start_date: str
+    end_date: str
+    model: str = "SO1C34"
+    shifts: List[str] = ["Day"]
+    items: List[PlanCellReq]
+
+
+class PlanCopyReq(BaseModel):
+    source_start: str
+    source_end: str
+    target_start: str
+    model: str = "SO1C34"
+    shift: Optional[str] = None
+
+
 # ---------- UI Route ----------
 @app.get("/", response_class=HTMLResponse)
 def serve_home():
@@ -309,6 +337,7 @@ def create_user(req: UserCreateReq, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+
 @app.put("/api/users/{uid}")
 def update_user(uid: int, req: UserUpdateReq, admin=Depends(require_admin)):
     conn = get_conn()
@@ -339,6 +368,7 @@ def update_user(uid: int, req: UserUpdateReq, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+
 @app.delete("/api/users/{uid}")
 def delete_user(uid: int, admin=Depends(require_admin)):
     if uid == admin["id"]:
@@ -353,6 +383,7 @@ def delete_user(uid: int, admin=Depends(require_admin)):
     conn.commit()
     conn.close()
     return {"ok": True}
+
 
 
 # ---------- Master Specs & Audit Log ----------
@@ -400,6 +431,7 @@ def create_spec(req: SpecReq, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+
 @app.put("/api/specs/{sid}")
 def update_spec(sid: int, req: SpecReq, admin=Depends(require_admin)):
     if req.sample_count < 1 or req.sample_count > 20:
@@ -442,6 +474,7 @@ def update_spec(sid: int, req: SpecReq, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+
 @app.delete("/api/specs/{sid}")
 def delete_spec(sid: int, reason: str = Query(""), admin=Depends(require_admin)):
     conn = get_conn()
@@ -455,6 +488,7 @@ def delete_spec(sid: int, reason: str = Query(""), admin=Depends(require_admin))
     conn.commit()
     conn.close()
     return {"ok": True}
+
 
 
 @app.get("/api/audit-logs")
@@ -762,6 +796,7 @@ def delete_measurement(mid: int, user=Depends(get_current_user)):
     return {"ok": True}
 
 
+
 # ---------- Transfer Internal (After OK) -> Customer (Admin Only) ----------
 @app.post("/api/transfer")
 def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
@@ -974,6 +1009,14 @@ def overview_dashboard(
         "SELECT * FROM measurements WHERE system_scope=? AND model=? AND measure_date >= ? AND measure_date <= ?",
         (scope, model, start_date, end_date),
     ).fetchall()]
+    plan_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM production_plans WHERE model=? AND plan_date >= ? AND plan_date <= ?",
+        (model, start_date, end_date),
+    ).fetchall()]
+    internal_check_rows = rows if scope == "internal" else [dict(r) for r in conn.execute(
+        "SELECT * FROM measurements WHERE system_scope='internal' AND model=? AND measure_date >= ? AND measure_date <= ?",
+        (model, start_date, end_date),
+    ).fetchall()]
     conn.close()
 
     spec_map = {(s["item"], s["process"]): s for s in specs}
@@ -1090,6 +1133,57 @@ def overview_dashboard(
 
     insights = generate_spc_insights(process_comparison, sel_rows, sel_spec, lang=lang)
 
+    # Plan vs Actual Check alerts in [start_date, end_date]
+    allowed_procs = {s["process"] for s in specs}
+    proc_sample_req = {}
+    for s in specs:
+        sc = int(s.get("sample_count") or 3)
+        proc_sample_req[s["process"]] = max(proc_sample_req.get(s["process"], 0), sc)
+
+    plan_active_map = {}
+    for p in plan_rows:
+        if p["process"] not in allowed_procs:
+            continue
+        k = (p["plan_date"], p["process"], p["line"], p["shift"])
+        if k not in plan_active_map or p.get("is_active") == 1:
+            plan_active_map[k] = p
+
+    actual_by_slot = {}
+    for r in internal_check_rows:
+        if r["process"] not in allowed_procs:
+            continue
+        k = (r["measure_date"], r["process"], r["line"], r["shift"])
+        actual_by_slot.setdefault(k, []).append(r)
+
+    plan_alerts = []
+    plan_total_active = 0
+    plan_match_count = 0
+    for k, p in sorted(plan_active_map.items()):
+        if p.get("is_active") != 1:
+            continue
+        plan_total_active += 1
+        d_str, proc, ln, sh = k
+        act = actual_by_slot.get(k, [])
+        req_n = proc_sample_req.get(proc, 3)
+        if not act:
+            plan_alerts.append({
+                "plan_date": d_str, "process": proc, "line": ln, "shift": sh,
+                "status": "MISSING_DATA", "note": p.get("note") or "",
+                "detail": "Theo Plan có chạy nhưng chưa nhập dữ liệu PQC",
+            })
+        else:
+            min_n = min(len(extract_samples(r)) for r in act)
+            if min_n < req_n:
+                plan_alerts.append({
+                    "plan_date": d_str, "process": proc, "line": ln, "shift": sh,
+                    "status": "MISSING_DATA", "note": p.get("note") or "",
+                    "detail": f"Thiếu số mẫu theo quy định ({min_n}/{req_n} SPL)",
+                })
+            else:
+                plan_match_count += 1
+
+    plan_compliance_pct = round((plan_match_count / plan_total_active) * 100, 1) if plan_total_active else None
+
     return {
         "window": {"start_date": start_date, "end_date": end_date},
         "kpi": {
@@ -1102,6 +1196,8 @@ def overview_dashboard(
             "avg_cpk": avg_cpk,
         },
         "alerts": alerts,
+        "plan_alerts": plan_alerts,
+        "plan_compliance_pct": plan_compliance_pct,
         "process_comparison": process_comparison,
         "pareto": pareto,
         "histogram": histogram,
@@ -1217,7 +1313,7 @@ def dashboard_stats(
     }
 
 
-# ---------- Checklist Ngày (Working / Non-working Day Matrix) ----------
+# ---------- Checklist Ngày (Working / Non-working Day Matrix + Plan Comparison) ----------
 @app.get("/api/checklist")
 def get_checklist(
     scope: str = Query("internal"),
@@ -1226,6 +1322,7 @@ def get_checklist(
     item: Optional[str] = Query(None),
     process: Optional[str] = Query(None),
     view_mode: str = Query("process"),  # 'process' | 'line' | 'machine'
+    compare_plan: bool = Query(False),
     user=Depends(get_current_user),
 ):
     scope = normalize_scope(scope)
@@ -1243,22 +1340,35 @@ def get_checklist(
     specs = [dict(r) for r in conn.execute(q_sp, p_sp).fetchall()]
 
     meas = [dict(r) for r in conn.execute(
-        "SELECT measure_date, item, process, line, machine FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=?",
+        "SELECT measure_date, item, process, line, shift, machine, spl_1, spl_2, spl_3, samples_json FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=?",
         (scope, month, model),
     ).fetchall()]
     work_statuses = [dict(r) for r in conn.execute(
         "SELECT work_date, scope_key, status, note FROM daily_work_status WHERE substr(work_date, 1, 7)=?",
         (month,),
     ).fetchall()]
+    plan_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM production_plans WHERE substr(plan_date, 1, 7)=? AND model=?",
+        (month, model),
+    ).fetchall()] if compare_plan else []
     conn.close()
 
     ws_map = {(w["work_date"], w["scope_key"]): w for w in work_statuses}
     y, m = map(int, month.split("-"))
     days_in_month = calendar.monthrange(y, m)[1]
 
+    # Index plans by (date, process, line, shift)
+    plan_map = {}
+    for p in plan_rows:
+        k = (p["plan_date"], p["process"], p["line"], p["shift"])
+        if k not in plan_map or p.get("is_active") == 1:
+            plan_map[k] = p
+
     rows_out = []
     total_work_cells = 0
     total_full_cells = 0
+    total_plan_active_slots = 0
+    total_plan_match_slots = 0
 
     def split_csv(val, fallback):
         arr = [x.strip() for x in (val or "").split(",") if x.strip()]
@@ -1268,6 +1378,7 @@ def get_checklist(
         lines = split_csv(sp.get("lines_csv"), ["Line 1"])
         mcs = split_csv(sp.get("machines_csv"), [""])
         nds = split_csv(sp.get("needles_csv"), [""])
+        req_spl = int(sp.get("sample_count") or 3)
         cc_lower = (sp.get("control_cycle") or "").lower()
         times_cnt = 2 if ("2 lần" in cc_lower or "2 time" in cc_lower or "2x" in cc_lower) else 1
         sp_meas = [r for r in meas if r["item"] == sp["item"] and r["process"] == sp["process"]]
@@ -1275,7 +1386,7 @@ def get_checklist(
         if view_mode == "line":
             sub_items = [
                 (f"{sp['model']}|{sp['item']}|{sp['process']}|{ln}", f"{sp['process']} — {ln}", sp["item"], times_cnt * len(mcs) * len(nds),
-                 lambda r, _ln=ln: r["line"] == _ln)
+                 lambda r, _ln=ln: r["line"] == _ln, [ln])
                 for ln in lines
             ]
         elif view_mode == "machine":
@@ -1283,39 +1394,83 @@ def get_checklist(
             sub_items = [
                 (f"{sp['model']}|{sp['item']}|{sp['process']}|{mc}", f"{sp['process']} — {mc}", sp["item"],
                  times_cnt * len(lines) * len(nds),
-                 lambda r, _mc=mc: (r["machine"] or "-") == _mc)
+                 lambda r, _mc=mc: (r["machine"] or "-") == _mc, lines)
                 for mc in mc_list
             ]
         else:
             sub_items = [
                 (f"{sp['model']}|{sp['item']}|{sp['process']}", sp["process"], sp["item"], times_cnt * len(lines) * len(mcs) * len(nds),
-                 lambda r: True)
+                 lambda r: True, lines)
             ]
 
-        for skey, lbl, sublbl, expected, pred in sub_items:
+        for skey, lbl, sublbl, expected, pred, scope_lines in sub_items:
             cells = {}
             row_work = 0
             row_full = 0
+            row_plan_active = 0
+            row_plan_match = 0
             for d in range(1, days_in_month + 1):
                 d_str = f"{month}-{d:02d}"
-                actual = sum(1 for r in sp_meas if r["measure_date"] == d_str and pred(r))
+                day_meas = [r for r in sp_meas if r["measure_date"] == d_str and pred(r)]
+                actual = len(day_meas)
                 ws_obj = ws_map.get((d_str, skey)) or ws_map.get((d_str, f"{sp['model']}|{sp['item']}|{sp['process']}")) or ws_map.get((d_str, "ALL"))
                 w_status = ws_obj["status"] if ws_obj else "WORK"
                 w_note = ws_obj["note"] if ws_obj else ""
 
-                if w_status in ("OFF", "MAINTENANCE"):
-                    c_state = w_status
-                else:
-                    row_work += 1
-                    total_work_cells += 1
-                    if actual >= expected and actual > 0:
-                        c_state = "FULL"
-                        row_full += 1
-                        total_full_cells += 1
-                    elif actual > 0:
-                        c_state = "PARTIAL"
+                plan_details = []
+                if compare_plan:
+                    extra_lines = sorted({r["line"] for r in day_meas} | {p["line"] for (pd, pp, pl, _), p in plan_map.items() if pd == d_str and pp == sp["process"] and view_mode != "line"})
+                    eval_lines = sorted(set(scope_lines) | (set(extra_lines) if view_mode != "line" else set()))
+                    has_missing = False
+                    has_unplanned = False
+                    has_match = False
+                    for ln in eval_lines:
+                        for sh in ("Day", "Night"):
+                            pl = plan_map.get((d_str, sp["process"], ln, sh))
+                            slot_meas = [r for r in day_meas if r["line"] == ln and r["shift"] == sh]
+                            is_act = bool(pl and pl.get("is_active") == 1)
+                            if is_act:
+                                row_plan_active += 1
+                                total_plan_active_slots += 1
+                                if not slot_meas:
+                                    has_missing = True
+                                    plan_details.append({"line": ln, "shift": sh, "status": "MISSING_DATA", "actual": 0, "note": pl.get("note") or "Chưa nhập dữ liệu PQC"})
+                                else:
+                                    min_n = min(len(extract_samples(r)) for r in slot_meas)
+                                    if min_n < req_spl:
+                                        has_missing = True
+                                        plan_details.append({"line": ln, "shift": sh, "status": "MISSING_DATA", "actual": len(slot_meas), "note": f"Thiếu mẫu ({min_n}/{req_spl} SPL)"})
+                                    else:
+                                        has_match = True
+                                        row_plan_match += 1
+                                        total_plan_match_slots += 1
+                                        plan_details.append({"line": ln, "shift": sh, "status": "MATCH", "actual": len(slot_meas), "note": pl.get("note") or ""})
+                            elif slot_meas:
+                                has_unplanned = True
+                                plan_details.append({"line": ln, "shift": sh, "status": "UNPLANNED_CHECK", "actual": len(slot_meas), "note": "Check ngoài kế hoạch (Plan nghỉ/chưa lập)"})
+
+                    if has_missing:
+                        c_state = "MISSING_DATA"
+                    elif has_unplanned:
+                        c_state = "UNPLANNED_CHECK"
+                    elif has_match:
+                        c_state = "MATCH"
                     else:
-                        c_state = "MISSING"
+                        c_state = "PLANNED_OFF"
+                else:
+                    if w_status in ("OFF", "MAINTENANCE"):
+                        c_state = w_status
+                    else:
+                        row_work += 1
+                        total_work_cells += 1
+                        if actual >= expected and actual > 0:
+                            c_state = "FULL"
+                            row_full += 1
+                            total_full_cells += 1
+                        elif actual > 0:
+                            c_state = "PARTIAL"
+                        else:
+                            c_state = "MISSING"
 
                 cells[d] = {
                     "date": d_str,
@@ -1324,12 +1479,17 @@ def get_checklist(
                     "state": c_state,
                     "work_status": w_status,
                     "note": w_note,
+                    "plan_details": plan_details,
                 }
-            comp_pct = round((row_full / row_work) * 100, 1) if row_work else 100.0
+            if compare_plan:
+                comp_pct = round((row_plan_match / row_plan_active) * 100, 1) if row_plan_active else 100.0
+            else:
+                comp_pct = round((row_full / row_work) * 100, 1) if row_work else 100.0
             rows_out.append({
                 "scope_key": skey,
                 "label": lbl,
                 "sublabel": sublbl,
+                "process": sp["process"],
                 "control_cycle": sp.get("control_cycle", ""),
                 "expected": expected,
                 "completeness_pct": comp_pct,
@@ -1337,7 +1497,14 @@ def get_checklist(
             })
 
     overall_pct = round((total_full_cells / total_work_cells) * 100, 1) if total_work_cells else 100.0
-    return {"days_in_month": days_in_month, "overall_completeness": overall_pct, "rows": rows_out}
+    plan_compliance_pct = round((total_plan_match_slots / total_plan_active_slots) * 100, 1) if total_plan_active_slots else None
+    return {
+        "days_in_month": days_in_month,
+        "overall_completeness": overall_pct,
+        "plan_compliance_pct": plan_compliance_pct,
+        "compare_plan": compare_plan,
+        "rows": rows_out,
+    }
 
 
 @app.post("/api/checklist/status")
@@ -1363,6 +1530,226 @@ def set_checklist_status(req: WorkStatusReq, scope: str = Query("internal"), use
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
+# ---------- Daily Production Plan (CRUD, Copy, Excel Import/Export) ----------
+def _upsert_plan_rows(conn, rows: List[dict], user_email: str) -> int:
+    now = datetime.now().isoformat(timespec="seconds")
+    saved = 0
+    for r in rows:
+        p_date = r["plan_date"][:10]
+        model = r["model"].strip()
+        item = (r.get("item") or "").strip()
+        proc = r["process"].strip()
+        line = r["line"].strip()
+        shift = r["shift"].strip()
+        mc = (r.get("machine") or "ALL").strip() or "ALL"
+        is_act = 1 if int(r.get("is_active", 1)) != 0 else 0
+        note = (r.get("note") or "").strip()
+
+        existing = conn.execute(
+            "SELECT id FROM production_plans WHERE plan_date=? AND model=? AND process=? AND line=? AND shift=? AND machine=?",
+            (p_date, model, proc, line, shift, mc),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE production_plans SET item=?, is_active=?, note=?, updated_by=?, updated_at=? WHERE id=?",
+                (item, is_act, note, user_email, now, existing["id"]),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO production_plans (plan_date, model, item, process, line, shift, machine, is_active, note, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (p_date, model, item, proc, line, shift, mc, is_act, note, user_email, now),
+            )
+        saved += 1
+    return saved
+
+
+@app.get("/api/plans")
+def list_plans(
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    month: Optional[str] = Query(None),
+    model: str = Query("SO1C34"),
+    shift: Optional[str] = Query(None),
+    process: Optional[str] = Query(None),
+    user=Depends(get_current_user),
+):
+    conn = get_conn()
+    q = "SELECT * FROM production_plans WHERE model=?"
+    params: List[Any] = [model]
+    if start_date and end_date:
+        q += " AND plan_date >= ? AND plan_date <= ?"
+        params.extend([start_date[:10], end_date[:10]])
+    elif month:
+        q += " AND substr(plan_date, 1, 7) = ?"
+        params.append(month[:7])
+    if shift:
+        q += " AND shift = ?"
+        params.append(shift)
+    if process:
+        q += " AND process = ?"
+        params.append(process)
+    q += " ORDER BY plan_date, process, line, shift"
+    rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+    conn.close()
+    return {"plans": rows}
+
+
+@app.post("/api/plans/bulk")
+def save_plans_bulk(req: PlanBulkReq, user=Depends(get_current_user)):
+    require_scope_perm(user, "internal", "entry")
+    try:
+        d_start = datetime.strptime(req.start_date[:10], "%Y-%m-%d").date()
+        d_end = datetime.strptime(req.end_date[:10], "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Định dạng ngày không hợp lệ (YYYY-MM-DD).")
+    if d_end < d_start:
+        raise HTTPException(status_code=400, detail="Đến ngày phải >= Từ ngày.")
+    if (d_end - d_start).days > 62:
+        raise HTTPException(status_code=400, detail="Chỉ cho phép lưu tối đa 62 ngày mỗi lần.")
+
+    shifts = [s for s in (req.shifts or ["Day"]) if s in ("Day", "Night")] or ["Day"]
+    rows_to_save = []
+    cur = d_start
+    while cur <= d_end:
+        d_str = cur.strftime("%Y-%m-%d")
+        for sh in shifts:
+            for it in req.items:
+                rows_to_save.append({
+                    "plan_date": d_str,
+                    "model": req.model,
+                    "item": it.item,
+                    "process": it.process,
+                    "line": it.line,
+                    "shift": sh,
+                    "machine": it.machine or "ALL",
+                    "is_active": it.is_active,
+                    "note": it.note,
+                })
+        cur += timedelta(days=1)
+
+    conn = get_conn()
+    saved = _upsert_plan_rows(conn, rows_to_save, user["email"])
+    log_audit(
+        conn, user, "UPSERT", "PRODUCTION_PLAN",
+        f"{req.model} | {req.start_date}..{req.end_date} | {','.join(shifts)}",
+        "", f"saved={saved} cells", "Cập nhật kế hoạch hoạt động (Daily Plan)"
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "saved": saved}
+
+
+@app.post("/api/plans/copy")
+def copy_plans(req: PlanCopyReq, user=Depends(get_current_user)):
+    require_scope_perm(user, "internal", "entry")
+    try:
+        s_start = datetime.strptime(req.source_start[:10], "%Y-%m-%d").date()
+        s_end = datetime.strptime(req.source_end[:10], "%Y-%m-%d").date()
+        t_start = datetime.strptime(req.target_start[:10], "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Định dạng ngày không hợp lệ (YYYY-MM-DD).")
+    if s_end < s_start:
+        raise HTTPException(status_code=400, detail="Ngày kết thúc nguồn phải >= Ngày bắt đầu nguồn.")
+
+    conn = get_conn()
+    q = "SELECT * FROM production_plans WHERE model=? AND plan_date >= ? AND plan_date <= ?"
+    params: List[Any] = [req.model, s_start.strftime("%Y-%m-%d"), s_end.strftime("%Y-%m-%d")]
+    if req.shift:
+        q += " AND shift = ?"
+        params.append(req.shift)
+    src_rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+    if not src_rows:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy dữ liệu Plan trong khoảng thời gian nguồn.")
+
+    rows_to_save = []
+    for r in src_rows:
+        orig_d = datetime.strptime(r["plan_date"][:10], "%Y-%m-%d").date()
+        offset = (orig_d - s_start).days
+        new_d = (t_start + timedelta(days=offset)).strftime("%Y-%m-%d")
+        rows_to_save.append({
+            "plan_date": new_d,
+            "model": r["model"],
+            "item": r.get("item") or "",
+            "process": r["process"],
+            "line": r["line"],
+            "shift": r["shift"],
+            "machine": r.get("machine") or "ALL",
+            "is_active": r["is_active"],
+            "note": r.get("note") or "",
+        })
+
+    saved = _upsert_plan_rows(conn, rows_to_save, user["email"])
+    log_audit(
+        conn, user, "COPY", "PRODUCTION_PLAN",
+        f"{req.model} | {req.source_start}..{req.source_end} -> {req.target_start}",
+        "", f"copied={saved} rows", "Copy kế hoạch hoạt động"
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "copied": saved}
+
+
+@app.get("/api/plans/template")
+def download_plan_template(user=Depends(get_current_user)):
+    conn = get_conn()
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs ORDER BY item_group, process").fetchall()]
+    conn.close()
+    xlsx_bytes = generate_plan_template_bytes(specs)
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="PQC_Production_Plan_Template.xlsx"'},
+    )
+
+
+@app.get("/api/plans/export")
+def export_plans(
+    month: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    model: str = Query("SO1C34"),
+    user=Depends(get_current_user),
+):
+    conn = get_conn()
+    q = "SELECT * FROM production_plans WHERE model=?"
+    params: List[Any] = [model]
+    if start_date and end_date:
+        q += " AND plan_date >= ? AND plan_date <= ?"
+        params.extend([start_date[:10], end_date[:10]])
+    elif month:
+        q += " AND substr(plan_date, 1, 7) = ?"
+        params.append(month[:7])
+    q += " ORDER BY plan_date, process, line, shift"
+    plans = [dict(r) for r in conn.execute(q, params).fetchall()]
+    conn.close()
+    xlsx_bytes = export_plans_excel(plans)
+    lbl = month or (f"{start_date}_{end_date}" if start_date else "ALL")
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="PQC_Plan_{model}_{lbl}.xlsx"'},
+    )
+
+
+@app.post("/api/plans/import")
+async def import_plans(file: UploadFile = File(...), user=Depends(get_current_user)):
+    require_scope_perm(user, "internal", "entry")
+    content = await file.read()
+    parsed = parse_plan_excel(content)
+    if parsed["errors"] and not parsed["rows"]:
+        raise HTTPException(status_code=400, detail="; ".join(parsed["errors"]))
+    conn = get_conn()
+    saved = _upsert_plan_rows(conn, parsed["rows"], user["email"])
+    log_audit(conn, user, "IMPORT", "PRODUCTION_PLAN", file.filename or "plan.xlsx", "", f"saved={saved}", "Import Plan từ Excel")
+    conn.commit()
+    conn.close()
+    return {"ok": True, "saved": saved, "errors": parsed["errors"]}
 
 
 # ---------- Export Monitoring Excel with Native Chart ----------

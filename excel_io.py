@@ -633,3 +633,128 @@ def export_all_data_flat_excel(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def generate_plan_template_bytes(specs: List[Dict[str, Any]]) -> bytes:
+    """Generate simple Excel template for Daily Production Plan import."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Production_Plan"
+
+    headers = ["Date", "Model", "Process", "Line", "Shift", "Machine", "Is_Active", "Note"]
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        c = ws.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = THIN_BORDER
+        ws.column_dimensions[get_column_letter(col_idx)].width = 16
+    ws.column_dimensions["C"].width = 24
+    ws.column_dimensions["H"].width = 28
+
+    today_str = date.today().strftime("%Y-%m-%d")
+    ws.append([today_str, "SO1C34", "FPCB", "Line 1", "Day", "ALL", 1, "Chạy bình thường"])
+    ws.append([today_str, "SO1C34", "FPCB", "Line 2", "Night", "ALL", 1, ""])
+    ws.append([today_str, "SO1C34", "Shield Can", "Line 3", "Day", "ALL", 0, "Bảo trì"])
+
+    ws_ref = wb.create_sheet("Processes_Ref")
+    ws_ref.append(["Model", "Item_Group", "Item", "Process", "Lines"])
+    for col_idx in range(1, 6):
+        c = ws_ref.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        ws_ref.column_dimensions[get_column_letter(col_idx)].width = 20
+    for sp in specs:
+        ws_ref.append([sp["model"], sp["item_group"], sp["item"], sp["process"], sp.get("lines_csv", "")])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_plans_excel(plans: List[Dict[str, Any]]) -> bytes:
+    """Export production plans to Excel."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Production_Plan"
+    headers = ["Date", "Model", "Process", "Line", "Shift", "Machine", "Is_Active", "Note", "Updated_By", "Updated_At"]
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        c = ws.cell(1, col_idx)
+        c.fill = HEADER_FILL
+        c.font = HEADER_FONT
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = THIN_BORDER
+        ws.column_dimensions[get_column_letter(col_idx)].width = 15
+    ws.column_dimensions["C"].width = 24
+    ws.column_dimensions["H"].width = 28
+
+    for p in plans:
+        ws.append([
+            p["plan_date"], p["model"], p["process"], p["line"], p["shift"],
+            p.get("machine") or "ALL", int(p.get("is_active", 1)), p.get("note") or "",
+            p.get("updated_by") or "", p.get("updated_at") or "",
+        ])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def parse_plan_excel(file_bytes: bytes) -> Dict[str, Any]:
+    """Parse uploaded Production Plan Excel file."""
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    ws = wb.active
+    header_row = [str(ws.cell(1, c).value or "").strip().lower() for c in range(1, ws.max_column + 1)]
+    col_idx = {h: i + 1 for i, h in enumerate(header_row)}
+    required = ["date", "model", "process", "line", "shift"]
+    missing = [r for r in required if r not in col_idx]
+    if missing:
+        return {"rows": [], "errors": [f"Thiếu cột bắt buộc: {', '.join(missing)}"]}
+
+    rows_out = []
+    errors = []
+    for r in range(2, ws.max_row + 1):
+        raw_date = ws.cell(r, col_idx["date"]).value
+        model = str(ws.cell(r, col_idx["model"]).value or "").strip()
+        process = str(ws.cell(r, col_idx["process"]).value or "").strip()
+        line = str(ws.cell(r, col_idx["line"]).value or "").strip()
+        shift = str(ws.cell(r, col_idx["shift"]).value or "Day").strip()
+        if not any([raw_date, model, process, line]):
+            continue
+        if isinstance(raw_date, datetime):
+            date_str = raw_date.strftime("%Y-%m-%d")
+        elif isinstance(raw_date, date):
+            date_str = raw_date.strftime("%Y-%m-%d")
+        else:
+            date_str = str(raw_date or "").strip()[:10]
+            try:
+                datetime.strptime(date_str, "%Y-%m-%d")
+            except ValueError:
+                errors.append(f"Dòng {r}: Ngày '{raw_date}' không đúng định dạng YYYY-MM-DD.")
+                continue
+
+        machine = str(ws.cell(r, col_idx["machine"]).value or "ALL").strip() if "machine" in col_idx else "ALL"
+        if not machine:
+            machine = "ALL"
+        raw_act = ws.cell(r, col_idx["is_active"]).value if "is_active" in col_idx else 1
+        try:
+            is_active = 1 if int(float(raw_act)) != 0 else 0
+        except (ValueError, TypeError):
+            s_act = str(raw_act or "").strip().lower()
+            is_active = 0 if s_act in ("0", "off", "no", "false", "nghi", "nghỉ") else 1
+        note = str(ws.cell(r, col_idx["note"]).value or "").strip() if "note" in col_idx else ""
+
+        rows_out.append({
+            "plan_date": date_str,
+            "model": model,
+            "process": process,
+            "line": line,
+            "shift": "Night" if shift.lower().startswith("n") else "Day",
+            "machine": machine,
+            "is_active": is_active,
+            "note": note,
+        })
+
+    return {"rows": rows_out, "errors": errors}
