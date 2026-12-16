@@ -23,6 +23,7 @@ from spc_engine import (
 )
 from excel_io import (
     generate_import_template_bytes, parse_import_excel, parse_import_excel_with_mapping,
+    parse_checksheet_excel,
     export_monitoring_excel, export_all_data_flat_excel,
     generate_plan_template_bytes, export_plans_excel, parse_plan_excel,
 )
@@ -255,6 +256,7 @@ class MeasurementReq(BaseModel):
     spl_2: Optional[float] = None
     spl_3: Optional[float] = None
     samples: Optional[List[Optional[float]]] = None
+    action_note: str = ""
 
 
 class AfterMeasurementReq(BaseModel):
@@ -837,7 +839,10 @@ def commit_monitoring_import(req: MonitoringImportCommitReq, user=Depends(get_cu
             raise HTTPException(status_code=400, detail=str(ve))
         eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
         eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
-        status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
+        status, ng_details = evaluate_ok_ng(
+            dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl,
+            expected_sample_count=int(base_sp.get("sample_count") or 3),
+        )
         if status == "NG":
             ng_rows += 1
         s1, s2, s3 = samples_to_legacy(dec_samples)
@@ -923,7 +928,10 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
         rk = build_record_key(row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot, row.machine, row.needle)
         eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
         eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
-        status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
+        status, ng_details = evaluate_ok_ng(
+            dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl,
+            expected_sample_count=int(base_sp.get("sample_count") or 3),
+        )
         if status == "NG":
             ng_count += 1
         conn.execute(
@@ -938,6 +946,105 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
         )
         inserted += 1
 
+    conn.commit()
+    conn.close()
+    return {"ok": True, "inserted": inserted, "ng_count": ng_count}
+
+
+@app.post("/api/import/checksheet/preview")
+async def preview_checksheet_import(
+    file: UploadFile = File(...),
+    custom_proc_map: Optional[str] = Form(None),
+    user=Depends(get_current_user),
+):
+    content = await file.read()
+    cmap = json.loads(custom_proc_map) if custom_proc_map else None
+    conn = get_conn()
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1").fetchall()]
+    conn.close()
+    spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
+    return parse_checksheet_excel(content, spec_map, cmap)
+
+
+class ChecksheetRowReq(BaseModel):
+    measure_date: str
+    model: str
+    item: str
+    process: str
+    shift: str
+    line: str
+    time_slot: str
+    machine: str = "MC1"
+    needle: str = "#1"
+    samples: List[Any]
+    after_samples: Optional[List[Any]] = None
+
+
+class ChecksheetCommitReq(BaseModel):
+    rows: List[ChecksheetRowReq]
+
+
+@app.post("/api/import/checksheet/commit")
+def commit_checksheet_import(req: ChecksheetCommitReq, scope: str = Query("internal"), user=Depends(get_current_user), request: Request = None):
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "entry")
+    conn = get_conn()
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1").fetchall()]
+    hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history").fetchall()]
+    ctrl_rows = [dict(r) for r in conn.execute("SELECT * FROM control_limit_history WHERE approval_status='APPROVED'").fetchall()]
+    spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
+    now = datetime.now().isoformat(timespec="seconds")
+    inserted = 0
+    ng_count = 0
+
+    for row in req.rows:
+        base_sp = spec_map.get((row.model, row.item, row.process))
+        if not base_sp:
+            continue
+        sp = get_effective_spec(hist_rows, base_sp, row.measure_date)
+        ctrl = get_effective_control_limit(ctrl_rows, row.model, row.item, row.process, row.line, row.machine, row.shift, row.measure_date)
+        dec_samples, str_samples = parse_decimal_samples(row.samples)
+        eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
+        eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
+        status, ng_details = evaluate_ok_ng(
+            dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl,
+            expected_sample_count=int(base_sp.get("sample_count") or 3),
+        )
+        if status == "NG":
+            ng_count += 1
+        s1, s2, s3 = samples_to_legacy(dec_samples)
+        sj = build_samples_json(str_samples)
+        snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
+        rk = build_record_key(row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot, row.machine, row.needle)
+
+        a_s1 = a_s2 = a_s3 = None
+        aj = ""
+        a_st = ""
+        a_det = ""
+        is_imp = 0
+        if row.after_samples:
+            dec_a, str_a = parse_decimal_samples(row.after_samples)
+            a_st, a_det = evaluate_ok_ng(dec_a, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl, expected_sample_count=int(base_sp.get("sample_count") or 3))
+            a_s1, a_s2, a_s3 = samples_to_legacy(dec_a)
+            aj = build_samples_json(str_a)
+            is_imp = 1
+
+        conn.execute(
+            """
+            INSERT INTO measurements
+            (measure_date, model, item, process, shift, line, time_slot, machine, needle,
+             spl_1, spl_2, spl_3, samples_json, sample_count, spec_snapshot_json, snapshot_source,
+             status, ng_details, after_spl_1, after_spl_2, after_spl_3, after_samples_json, after_status, after_ng_details,
+             is_improved, system_scope, record_key, is_manual_edited, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LIVE_SPEC', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot,
+             row.machine, row.needle, s1, s2, s3, sj, len(dec_samples), snap,
+             status, ng_details, a_s1, a_s2, a_s3, aj, a_st, a_det, is_imp, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
+        )
+        inserted += 1
+
+    log_audit(conn, user, "IMPORT", "CHECKSHEET_IMPORT", f"scope={scope}", "", f"inserted={inserted}, ng={ng_count}", "Import Checksheet Multi-Sheet", request)
     conn.commit()
     conn.close()
     return {"ok": True, "inserted": inserted, "ng_count": ng_count}
@@ -972,7 +1079,10 @@ def add_single_measurement(req: MeasurementReq, scope: str = Query("internal"), 
     ctrl = get_effective_control_limit(ctrl_rows, req.model, req.item, req.process, req.line, req.machine, req.shift, req.measure_date)
     eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
     eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
-    status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
+    status, ng_details = evaluate_ok_ng(
+        dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl,
+        expected_sample_count=int(dict(base_sp).get("sample_count") or 3),
+    )
     s1, s2, s3 = samples_to_legacy(dec_samples)
     sj = build_samples_json(str_samples)
     snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
@@ -982,11 +1092,11 @@ def add_single_measurement(req: MeasurementReq, scope: str = Query("internal"), 
         """
         INSERT INTO measurements
         (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3,
-         samples_json, sample_count, spec_snapshot_json, snapshot_source, status, ng_details, system_scope, record_key, is_manual_edited, created_by, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LIVE_SPEC', ?, ?, ?, ?, ?, ?, ?)
+         samples_json, sample_count, spec_snapshot_json, snapshot_source, status, ng_details, action_note, system_scope, record_key, is_manual_edited, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LIVE_SPEC', ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, s1, s2, s3, sj, len(dec_samples), snap, status, ng_details, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
+         req.machine, req.needle, s1, s2, s3, sj, len(dec_samples), snap, status, ng_details, req.action_note.strip(), scope, rk, 1 if scope == "customer" else 0, user["email"], now),
     )
     conn.commit()
     conn.close()
@@ -1084,7 +1194,10 @@ def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_u
     ctrl = get_effective_control_limit(ctrl_rows, req.model, req.item, req.process, req.line, req.machine, req.shift, req.measure_date)
     eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
     eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
-    status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
+    status, ng_details = evaluate_ok_ng(
+        dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl,
+        expected_sample_count=int(dict(base_sp).get("sample_count") or 3),
+    )
     s1, s2, s3 = samples_to_legacy(dec_samples)
     sj = build_samples_json(str_samples)
     snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
@@ -1094,11 +1207,11 @@ def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_u
         """
         UPDATE measurements
         SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
-            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, sample_count=?, spec_snapshot_json=?, snapshot_source='LIVE_SPEC', record_key=?, status=?, ng_details=?, is_manual_edited=?
+            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, sample_count=?, spec_snapshot_json=?, snapshot_source='LIVE_SPEC', record_key=?, status=?, ng_details=?, action_note=?, is_manual_edited=?
         WHERE id=?
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, s1, s2, s3, sj, len(dec_samples), snap, rk, status, ng_details,
+         req.machine, req.needle, s1, s2, s3, sj, len(dec_samples), snap, rk, status, ng_details, req.action_note.strip(),
          1 if is_cust else old.get("is_manual_edited", 0), mid),
     )
     if is_cust:
@@ -1717,8 +1830,12 @@ def overview_dashboard(
                 "latest_date": sample_bad[0]["measure_date"] if sample_bad else "",
             })
 
-    # Per SPC standard: never average Cpk across different processes as a plant KPI
-    avg_cpk = None
+    # Lowest Cpk & Pass Count (>= 1.33) across filtered processes
+    cpk_vals = [p["cpk"] for p in process_comparison if p["cpk"] is not None]
+    lowest_cpk = min(cpk_vals) if cpk_vals else None
+    cpk_pass_count = sum(1 for c in cpk_vals if c >= 1.33)
+    cpk_total_count = len(cpk_vals)
+    avg_cpk = lowest_cpk
 
     # Pareto Chart data (processes with NG + Warning > 0, sorted descending)
     bad_procs = sorted([p for p in process_comparison if p["bad_count"] > 0], key=lambda x: x["bad_count"], reverse=True)
@@ -1740,8 +1857,9 @@ def overview_dashboard(
     sel_rows = by_proc.get((sel_spec["item"], sel_spec["process"]), []) if sel_spec else []
     sel_vals = [v for r in sel_rows for v in extract_samples(r)]
     histogram = compute_histogram(sel_vals, bins=12)
+    boxplot = compute_boxplot(sel_vals)
     if sel_spec:
-        histogram["spec"] = {
+        spec_meta = {
             "process": sel_spec["process"],
             "item": sel_spec["item"],
             "unit": sel_spec["unit"],
@@ -1751,6 +1869,8 @@ def overview_dashboard(
             "lcl": sel_spec.get("lcl"),
             "lsl": sel_spec["lsl"],
         }
+        histogram["spec"] = spec_meta
+        boxplot["spec"] = spec_meta
 
     # Line x Shift Performance for selected process
     lines_order = sorted({r["line"] for r in sel_rows if r.get("line")})
@@ -1836,6 +1956,9 @@ def overview_dashboard(
             "warning_rate": warning_rate,
             "ng_rate": ng_rate,
             "avg_cpk": avg_cpk,
+            "lowest_cpk": lowest_cpk,
+            "cpk_pass_count": cpk_pass_count,
+            "cpk_total_count": cpk_total_count,
         },
         "alerts": alerts,
         "plan_alerts": plan_alerts,
@@ -1843,6 +1966,7 @@ def overview_dashboard(
         "process_comparison": process_comparison,
         "pareto": pareto,
         "histogram": histogram,
+        "boxplot": boxplot,
         "line_shift": line_shift,
         "insights": insights,
     }
@@ -1891,6 +2015,23 @@ def dashboard_stats(
         "SELECT COUNT(*) AS cnt FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND status='WARNING' AND COALESCE(is_deleted,0)=0",
         (scope, month),
     ).fetchone()["cnt"]
+    if scope == "customer" and mode == "after":
+        after_mon = [dict(r) for r in conn.execute(
+            "SELECT * FROM monitoring_records WHERE data_stage='AFTER' AND substr(measure_date,1,7)=? AND model=? AND item=? AND process=?",
+            (month, model, sp["item"], process),
+        ).fetchall()]
+        if after_mon:
+            by_bkey = {r["business_key"]: r for r in after_mon}
+            for r in all_proc_rows:
+                bk = r.get("record_key") or ""
+                if bk in by_bkey:
+                    r["after_samples_json"] = by_bkey[bk]["samples_json"]
+                    r["after_status"] = by_bkey[bk]["status"]
+                    r["is_improved"] = 1
+                elif r.get("status") == "OK":
+                    r["after_samples_json"] = r.get("samples_json")
+                    r["after_status"] = "OK"
+                    r["is_improved"] = 1
     conn.close()
 
     # Available filter options for this process

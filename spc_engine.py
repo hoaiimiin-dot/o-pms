@@ -65,10 +65,11 @@ def evaluate_ok_ng(
     lsl: Union[float, Decimal, str],
     ucl: Optional[Union[float, Decimal, str]] = None,
     lcl: Optional[Union[float, Decimal, str]] = None,
+    expected_sample_count: Optional[int] = None,
 ) -> Tuple[str, str]:
     """
-    Evaluate sample values against Spec (USL/LSL) and Control Limits (UCL/LCL) using Decimal arithmetic.
-    Returns (status: 'OK'|'WARNING'|'NG', details: str)
+    Evaluate sample values against Spec (USL/LSL), Control Limits (UCL/LCL), and expected sample_count.
+    Returns (status: 'OK'|'WARNING'|'NG'|'INCOMPLETE', details: str)
     """
     d_usl = to_decimal(usl)
     d_lsl = to_decimal(lsl)
@@ -77,10 +78,12 @@ def evaluate_ok_ng(
 
     ng_items = []
     warn_items = []
+    valid_cnt = 0
     for idx, raw_v in enumerate(values, start=1):
         val = to_decimal(raw_v)
         if val is None:
             continue
+        valid_cnt += 1
         if d_lsl is not None and val < d_lsl:
             ng_items.append(f"SPL#{idx}={val} < LSL({d_lsl})")
         elif spec_type == "2-sided" and d_usl is not None and val > d_usl:
@@ -90,8 +93,14 @@ def evaluate_ok_ng(
         elif spec_type == "2-sided" and d_ucl is not None and val > d_ucl:
             warn_items.append(f"SPL#{idx}={val} > UCL({d_ucl})")
 
+    inc_msg = []
+    if expected_sample_count is not None and valid_cnt < int(expected_sample_count):
+        inc_msg.append(f"THIẾU MẪU (INCOMPLETE): {valid_cnt}/{int(expected_sample_count)} SPL")
+
     if ng_items:
-        return "NG", "; ".join(ng_items + warn_items)
+        return "NG", "; ".join(ng_items + warn_items + inc_msg)
+    if inc_msg:
+        return "INCOMPLETE", "; ".join(inc_msg + warn_items)
     if warn_items:
         return "WARNING", "; ".join(warn_items)
     return "OK", ""

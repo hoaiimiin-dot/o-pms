@@ -126,7 +126,7 @@
             <span class="sb-text" data-i18n="nav_entry">Nhập liệu & Import</span>
           </button>
 
-          <button onclick="switchTab('improvements')" id="nav-improvements" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
+          <button onclick="switchTab('improvements')" id="nav-improvements" class="hidden nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
             <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
             <span class="sb-text" data-i18n="nav_improvements">Improvement</span>
           </button>
@@ -166,7 +166,7 @@
         </button>
         <div id="db-status-badge" class="hidden sb-text flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-[#E2E8F0] text-[11px] font-medium text-slate-600">
           <span id="db-status-dot" class="w-2 h-2 rounded-full shrink-0 bg-emerald-500"></span>
-          <span id="db-status-text" class="truncate">DB: Checking...</span>
+          <span id="db-status-text" class="leading-tight break-words">DB: Checking...</span>
         </div>
       </div>
     </aside>
@@ -202,7 +202,7 @@
             <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1" data-i18n="lbl_group">Nhóm hạng mục</label>
-                <select id="ov-group" onchange="loadOverview()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"></select>
+                <select id="ov-group" onchange="onOverviewGroupChange()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl text-sm bg-white"></select>
               </div>
               <div>
                 <label class="block text-xs font-medium text-slate-500 mb-1">Model</label>
@@ -254,8 +254,9 @@
               <div id="ov-kpi-warn" class="text-2xl font-bold text-[#F59E0B] mt-1.5">0</div>
             </div>
             <div class="p-card p-4 border-l-4 border-l-[#8B5CF6]">
-              <div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500" data-i18n="kpi_avgcpk">Cpk Trung bình</span><span class="w-6 h-6 rounded-lg bg-[#F5F3FF] text-[#8B5CF6] flex items-center justify-center text-xs font-bold">σ</span></div>
+              <div class="flex items-center justify-between"><span class="text-xs font-medium text-slate-500">Lowest Cpk / Đạt ≥1.33</span><span class="w-6 h-6 rounded-lg bg-[#F5F3FF] text-[#8B5CF6] flex items-center justify-center text-xs font-bold">σ</span></div>
               <div id="ov-kpi-cpk" class="text-2xl font-bold text-[#8B5CF6] mt-1.5">-</div>
+              <div id="ov-kpi-cpk-sub" class="text-[11px] text-slate-400 mt-0.5"></div>
             </div>
           </div>
 
@@ -282,6 +283,7 @@
             <div class="p-card p-5"><h3 class="font-bold text-slate-800 text-sm mb-3" data-i18n="chart_pareto">Biểu đồ Pareto</h3><div class="h-72"><canvas id="chartPareto"></canvas></div></div>
             <div class="p-card p-5"><div class="flex items-center justify-between mb-3"><h3 class="font-bold text-slate-800 text-sm" data-i18n="chart_hist">Histogram Phân phối</h3><span id="hist-spec-lbl" class="text-[11px] text-slate-500"></span></div><div class="h-64"><canvas id="chartHistogram"></canvas></div></div>
             <div class="p-card p-5"><h3 class="font-bold text-slate-800 text-sm mb-3" data-i18n="chart_lineshift">Hiệu suất Line × Shift</h3><div class="h-64"><canvas id="chartLineShift"></canvas></div></div>
+            <div class="p-card p-5 lg:col-span-2"><div class="flex items-center justify-between mb-3"><h3 class="font-bold text-slate-800 text-sm">Boxplot Phân phối (Min / Q1 / Median / Q3 / Max / Outliers)</h3><span id="bp-spec-lbl" class="text-[11px] text-slate-500"></span></div><div class="h-64"><canvas id="chartBoxplot"></canvas></div></div>
           </div>
         </section>
 
@@ -502,7 +504,14 @@
                 <div><label class="text-slate-500">Model / Project</label><select id="imp-mon-model" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"><option value="SO1C34">SO1C34</option></select></div>
                 <div><label class="text-slate-500">Data Stage</label><select id="imp-mon-stage" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"><option value="BEFORE">BEFORE</option><option value="AFTER">AFTER</option></select></div>
               </div>
-              <p class="text-xs text-slate-500" data-i18n="import_desc">Upload file Excel dạng bảng phẳng. Giá trị hợp lệ vượt USL/LSL được phân loại NG và vẫn cho phép lưu.</p>
+              <div class="text-xs">
+                <label class="text-slate-500 font-semibold">Chế độ đọc file Excel</label>
+                <select id="import-mode" class="w-full mt-1 px-2.5 py-1.5 border border-[#E2E8F0] rounded-xl bg-white">
+                  <option value="flat">Bảng phẳng chuẩn (Flat Template)</option>
+                  <option value="checksheet">Form Checksheet PQC (Multi-Model / Multi-Sheet Before &amp; After)</option>
+                </select>
+              </div>
+              <p class="text-xs text-slate-500" data-i18n="import_desc">Upload file Excel dạng bảng phẳng hoặc Checksheet PQC. Giá trị hợp lệ vượt USL/LSL được phân loại NG và vẫn cho phép lưu.</p>
               <input id="import-file-input" type="file" accept=".xlsx" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#EEF2FF] file:text-[#4F46E5]" />
               <button onclick="previewImport()" class="px-4 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl" data-i18n="btn_preview">Kiểm tra & Preview</button>
             </div>
@@ -510,14 +519,14 @@
               <h2 class="font-bold text-slate-800" data-i18n="manual_title">2. Nhập liệu trực tiếp</h2>
               <form onsubmit="submitSingleEntry(event)" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                 <div><label class="text-slate-500" data-i18n="col_date">Ngày</label><input id="ent-date" type="date" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">Model</label><input id="ent-model" type="text" value="SO1C34" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">Item</label><select id="ent-item" onchange="syncProcessOptions('ent-item', 'ent-process', onEntryProcessChange)" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"></select></div>
-                <div><label class="text-slate-500" data-i18n="lbl_process">Công đoạn</label><select id="ent-process" onchange="onEntryProcessChange()" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"></select></div>
-                <div><label class="text-slate-500">Shift</label><select id="ent-shift" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"><option>Day</option><option>Night</option></select></div>
-                <div><label class="text-slate-500">Line</label><input id="ent-line" type="text" value="Line 1" required class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">Time</label><select id="ent-time" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl"><option>Time 1</option><option>Time 2</option></select></div>
-                <div><label class="text-slate-500">Machine</label><input id="ent-mc" type="text" value="MC1" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
-                <div><label class="text-slate-500">Needle</label><input id="ent-nd" type="text" value="#1" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl" /></div>
+                <div><label class="text-slate-500">Model</label><select id="ent-model" onchange="onEntryProcessChange()" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"></select></div>
+                <div><label class="text-slate-500">Item</label><select id="ent-item" onchange="syncProcessOptions('ent-item', 'ent-process', onEntryProcessChange)" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"></select></div>
+                <div><label class="text-slate-500" data-i18n="lbl_process">Công đoạn</label><select id="ent-process" onchange="onEntryProcessChange()" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"></select></div>
+                <div><label class="text-slate-500">Shift</label><select id="ent-shift" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"><option>Day</option><option>Night</option></select></div>
+                <div><label class="text-slate-500">Line</label><select id="ent-line" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"></select></div>
+                <div><label class="text-slate-500">Time</label><select id="ent-time" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"><option>Time 1</option><option>Time 2</option></select></div>
+                <div><label class="text-slate-500">Machine</label><select id="ent-mc" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"></select></div>
+                <div><label class="text-slate-500">Needle</label><select id="ent-nd" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"></select></div>
                 <div id="ent-samples-grid" class="col-span-2 sm:col-span-3 grid grid-cols-3 sm:grid-cols-5 gap-2 pt-1"></div>
                 <div class="col-span-2 sm:col-span-3 pt-1"><button type="submit" class="w-full py-2 bg-[#10B981] hover:bg-emerald-600 text-white font-semibold rounded-xl" data-i18n="btn_save_eval">Lưu & Phán định</button></div>
                 <div id="entry-msg" class="hidden col-span-2 sm:col-span-3 p-2.5 rounded-xl text-xs font-semibold"></div>
@@ -613,6 +622,10 @@
             <div class="p-card p-3.5 border-l-4 border-l-slate-400"><div class="text-xs text-slate-500">Capability</div><div id="spc-cap-st" class="text-sm font-bold text-slate-800 mt-1">-</div></div>
             <div class="p-card p-3.5 border-l-4 border-l-[#F59E0B]"><div class="text-xs text-slate-500">BoxPlot (Tukey)</div><div id="spc-bp" class="text-xs font-semibold text-slate-700 mt-1">-</div></div>
             <div class="p-card p-3.5 border-l-4 border-l-[#0D9488]"><div class="text-xs text-slate-500">Before → After</div><div id="spc-ba" class="text-xs font-semibold text-slate-700 mt-1">-</div></div>
+          </div>
+          <div class="p-card p-5">
+            <h3 class="font-bold text-slate-800 text-sm mb-3">Boxplot Phân phối (Tukey Hinges: Min / Q1 / Median / Q3 / Max / Outliers)</h3>
+            <div class="h-64"><canvas id="chartSpcBoxplot"></canvas></div>
           </div>
           <div id="spc-violations-box" class="p-card p-4 space-y-1.5 text-xs"></div>
         </section>
@@ -865,6 +878,7 @@
         <div><label>Machine</label><input id="em-mc" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label>Needle</label><input id="em-nd" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div id="em-samples-grid" class="col-span-2 sm:col-span-3 grid grid-cols-3 sm:grid-cols-5 gap-2"></div>
+        <div class="col-span-2 sm:col-span-3"><label class="text-slate-500">Nội dung sửa đổi (Action Note)</label><input id="em-note" placeholder="VD: Chỉnh áp suất / vệ sinh kim / chạy lại..." class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div class="col-span-2 sm:col-span-3 flex justify-end gap-2 pt-2"><button type="button" onclick="closeMeasModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button><button type="submit" class="px-4 py-2 bg-[#4F46E5] text-white rounded-xl font-semibold">Save</button></div>
       </form>
     </div>
@@ -1060,8 +1074,10 @@ function setScope(scope) {
   document.getElementById("header-scope-pill").className = isChk
     ? "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF2FF] text-[#4F46E5] border border-indigo-200"
     : "px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200";
-  document.getElementById("before-after-toggle").classList.toggle("hidden", !isChk);
-  if (!isChk) chartMode = "before";
+  document.getElementById("before-after-toggle").classList.remove("hidden");
+  const isAdmin = currentUser?.role === "admin";
+  const trBtn = document.getElementById("btn-transfer-sidebar");
+  if (trBtn) trBtn.classList.toggle("hidden", !isAdmin || !isChk);
 
   const perm = getScopePerm();
   const canEntry = isChk ? (perm === "entry" || perm === "edit") : (perm === "edit");
@@ -1077,6 +1093,7 @@ function setScope(scope) {
 function statusBadge(st) {
   if (st === "NG") return '<span class="px-2.5 py-0.5 rounded-full font-bold bg-[#FFF1F2] text-[#F43F5E] border border-rose-200">NG</span>';
   if (st === "WARNING") return '<span class="px-2.5 py-0.5 rounded-full font-bold bg-[#FFFBEB] text-[#F59E0B] border border-amber-200">WARNING</span>';
+  if (st === "INCOMPLETE") return '<span class="px-2.5 py-0.5 rounded-full font-bold bg-[#FFFBEB] text-[#D97706] border border-amber-300">THIẾU MẪU</span>';
   return '<span class="px-2.5 py-0.5 rounded-full font-bold bg-[#ECFDF5] text-[#10B981] border border-emerald-200">OK</span>';
 }
 
@@ -1230,9 +1247,9 @@ async function loadSpecs() {
   ["dash-model", "ov-model", "tr-model", "chk-model", "plan-model", "spc-model", "imp-mon-model"].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
-    const cur = el.value || models[0] || "SO1C34";
+    const prev = el.value;
     el.innerHTML = models.map(m => `<option value="${m}">${m}</option>`).join("");
-    el.value = cur;
+    el.value = (prev && models.includes(prev)) ? prev : (models[0] || "SO1C34");
   });
 
   const ovGrp = document.getElementById("ov-group");
@@ -1282,6 +1299,139 @@ function onPeriodChange() {
   loadOverview();
 }
 
+function onOverviewGroupChange() {
+  const grp = document.getElementById("ov-group").value;
+  const filteredSpecs = grp === "ALL" ? allSpecs : allSpecs.filter(s => s.item_group === grp);
+  const items = [...new Set(filteredSpecs.map(s => s.item))];
+  const itemEl = document.getElementById("ov-item");
+  const prevItem = itemEl.value;
+  itemEl.innerHTML = items.map(it => `<option value="${it}">${it}</option>`).join("");
+  if (prevItem && items.includes(prevItem)) itemEl.value = prevItem;
+  const chosenItem = itemEl.value;
+  const procs = filteredSpecs.filter(s => s.item === chosenItem).map(s => s.process);
+  const procEl = document.getElementById("ov-process");
+  const prevProc = procEl.value;
+  procEl.innerHTML = procs.map(p => `<option value="${p}">${p}</option>`).join("");
+  if (prevProc && procs.includes(prevProc)) procEl.value = prevProc;
+  loadOverview();
+}
+
+function renderBoxplotChart(canvasId, chartKey, bp, lblId = null, sp = null) {
+  destroyChart(chartKey);
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  if (lblId) {
+    const lblEl = document.getElementById(lblId);
+    if (lblEl) {
+      lblEl.textContent = (bp && bp.q1 !== undefined)
+        ? `Min=${bp.min} | Q1=${bp.q1} | Med=${bp.median} | Q3=${bp.q3} | Max=${bp.max} | Outliers=${(bp.outliers || []).length}`
+        : (bp?.data_status || "No Data");
+    }
+  }
+  if (!bp || bp.q1 === undefined || bp.q3 === undefined) {
+    charts[chartKey] = new Chart(canvas.getContext("2d"), {
+      type: "bar",
+      data: { labels: ["No Data"], datasets: [{ label: "No Data", data: [0] }] },
+      options: { responsive: true, maintainAspectRatio: false }
+    });
+    return;
+  }
+  const vals = [bp.whisker_low, bp.q1, bp.median, bp.q3, bp.whisker_high, ...(bp.outliers || [])];
+  if (sp?.lsl !== undefined && sp?.lsl !== null) vals.push(sp.lsl);
+  if (sp?.usl !== undefined && sp?.usl !== null) vals.push(sp.usl);
+  const minV = Math.min(...vals), maxV = Math.max(...vals);
+  const pad = Math.max((maxV - minV) * 0.15, 0.05);
+
+  const bpPlugin = {
+    id: `bpDraw_${chartKey}`,
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea, scales } = chart;
+      const meta = chart.getDatasetMeta(0);
+      if (!meta?.data?.length || !scales.y || !chartArea) return;
+      const bar = meta.data[0];
+      const cx = bar.x;
+      const w = Math.min(bar.width || 48, 56);
+      const yLow = scales.y.getPixelForValue(bp.whisker_low);
+      const yQ1 = scales.y.getPixelForValue(bp.q1);
+      const yMed = scales.y.getPixelForValue(bp.median);
+      const yQ3 = scales.y.getPixelForValue(bp.q3);
+      const yHigh = scales.y.getPixelForValue(bp.whisker_high);
+
+      ctx.save();
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.8;
+      // Whiskers
+      ctx.beginPath();
+      ctx.moveTo(cx, yQ3); ctx.lineTo(cx, yHigh);
+      ctx.moveTo(cx - w * 0.25, yHigh); ctx.lineTo(cx + w * 0.25, yHigh);
+      ctx.moveTo(cx, yQ1); ctx.lineTo(cx, yLow);
+      ctx.moveTo(cx - w * 0.25, yLow); ctx.lineTo(cx + w * 0.25, yLow);
+      ctx.stroke();
+
+      // Median line
+      ctx.strokeStyle = "#DC2626";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - w / 2, yMed);
+      ctx.lineTo(cx + w / 2, yMed);
+      ctx.stroke();
+
+      // Outliers
+      ctx.fillStyle = "#F43F5E";
+      (bp.outliers || []).forEach(ov => {
+        const yO = scales.y.getPixelForValue(ov);
+        ctx.beginPath();
+        ctx.arc(cx, yO, 4, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // LSL / USL
+      [
+        { val: sp?.lsl, label: "LSL", color: "#DC2626" },
+        { val: sp?.usl, label: "USL", color: "#DC2626" },
+      ].forEach(ref => {
+        if (ref.val === null || ref.val === undefined) return;
+        const yR = scales.y.getPixelForValue(ref.val);
+        if (yR >= chartArea.top && yR <= chartArea.bottom) {
+          ctx.strokeStyle = ref.color;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(chartArea.left, yR);
+          ctx.lineTo(chartArea.right, yR);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = ref.color;
+          ctx.font = "bold 10px Inter, sans-serif";
+          ctx.fillText(`${ref.label}=${ref.val}`, chartArea.left + 6, yR - 4);
+        }
+      });
+      ctx.restore();
+    }
+  };
+
+  charts[chartKey] = new Chart(canvas.getContext("2d"), {
+    type: "bar",
+    data: {
+      labels: [sp?.process || "Distribution"],
+      datasets: [{
+        label: `IQR [Q1=${bp.q1}, Q3=${bp.q3}] (Median=${bp.median})`,
+        data: [[bp.q1, bp.q3]],
+        backgroundColor: "rgba(79, 70, 229, 0.25)",
+        borderColor: "#4F46E5",
+        borderWidth: 2,
+        barThickness: 52,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: { y: { min: minV - pad, max: maxV + pad } },
+    },
+    plugins: [bpPlugin],
+  });
+}
+
 async function loadOverview() {
   const group = document.getElementById("ov-group").value, model = document.getElementById("ov-model").value, period = document.getElementById("ov-period").value;
   const refDate = period === "month" ? document.getElementById("ov-ref-month").value : document.getElementById("ov-ref-date").value;
@@ -1298,7 +1448,13 @@ async function loadOverview() {
   document.getElementById("ov-kpi-ng").textContent = data.kpi.ng_count;
   document.getElementById("ov-kpi-improved").textContent = `After OK: ${data.kpi.improved_count}`;
   document.getElementById("ov-kpi-warn").textContent = data.kpi.warning_count;
-  document.getElementById("ov-kpi-cpk").textContent = data.kpi.avg_cpk ?? "-";
+  document.getElementById("ov-kpi-cpk").textContent = data.kpi.lowest_cpk ?? data.kpi.avg_cpk ?? "-";
+  const cpkSub = document.getElementById("ov-kpi-cpk-sub");
+  if (cpkSub) {
+    cpkSub.textContent = data.kpi.cpk_total_count
+      ? `Đạt ≥1.33: ${data.kpi.cpk_pass_count}/${data.kpi.cpk_total_count} công đoạn`
+      : "";
+  }
 
   document.getElementById("ov-insights-list").innerHTML = (data.insights || []).map(ins => {
     const cls = ins.level === "danger" ? "bg-[#FFF1F2] border-rose-200 text-[#F43F5E]" : ins.level === "warning" ? "bg-[#FFFBEB] border-amber-200 text-[#F59E0B]" : ins.level === "ok" ? "bg-[#ECFDF5] border-emerald-200 text-[#10B981]" : "bg-[#EEF2FF] border-indigo-200 text-[#4F46E5]";
@@ -1425,6 +1581,7 @@ async function loadOverview() {
     ]},
     options: { responsive: true, maintainAspectRatio: false, scales: { y: { position: "left" }, y1: { position: "right", min: 0, max: 105, grid: { drawOnChartArea: false } } } },
   });
+  renderBoxplotChart("chartBoxplot", "ovBoxplot", data.boxplot, "bp-spec-lbl", hsp);
 }
 
 function openProcessDaily(item, process) { populateItemSelect("dash-item", "dash-process", item, process); switchTab("daily"); }
@@ -1464,7 +1621,7 @@ async function loadDashboard() {
   document.getElementById("kpi-cpk").textContent = m.cpk ?? "-";
   document.getElementById("kpi-warn").textContent = data.proc_warn_count;
   document.getElementById("kpi-ng").textContent = data.proc_ng_count;
-  document.getElementById("chart-unit-lbl").textContent = `${sp.unit} | ${chartMode.toUpperCase()}`;
+  document.getElementById("chart-unit-lbl").textContent = `${sp.unit} | ${chartMode === "after" ? "AFTER (Sau xử lý)" : "BEFORE (Ban đầu)"}`;
 
   renderTrendChart(data.stats.daily, data.daily_limits || {}, data.days_in_month, sp);
   loadMeasurementsTable();
@@ -1519,7 +1676,7 @@ async function loadMeasurementsTable() {
     const rowBg = r.status === "NG" ? "bg-[#FFF1F2]/60" : (r.status === "WARNING" ? "bg-[#FFFBEB]/60" : `${zebra} hover:bg-slate-100/60`);
     const sList = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
     const aList = (r.after_samples && r.after_samples.length) ? r.after_samples : [r.after_spl_1, r.after_spl_2, r.after_spl_3].filter(v => v !== null && v !== undefined);
-    const afterInfo = r.is_improved ? `<div class="mt-1 text-[11px] text-[#10B981] font-medium">After [${aList.join(", ")}] (${r.after_status}) — ${r.action_note}</div>` : "";
+    const afterInfo = r.is_improved ? `<div class="mt-1 text-[11px] text-[#10B981] font-medium">After [${aList.join(", ")}] (${r.after_status})${r.action_note ? ' — ' + r.action_note : ''}</div>` : (r.action_note ? `<div class="mt-1 text-[11px] text-[#4F46E5] font-medium">Sửa đổi: ${r.action_note}</div>` : "");
     const lockBadge = (currentScope === "customer" && r.is_manual_edited) ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4F46E5] text-[10px] font-semibold">Protected</span>` : "";
     const s3Cell = sList.length > 3
       ? `${sList[2] ?? ''} <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold" title="${sList.join(', ')}">+${sList.length - 3}</span>`
@@ -1590,7 +1747,11 @@ function getPlanGridMeta() {
 
 async function loadPlanGrid() {
   const start = document.getElementById("plan-start").value;
-  const model = document.getElementById("plan-model").value;
+  let model = document.getElementById("plan-model").value;
+  if (!model && allSpecs.length) {
+    model = allSpecs[0].model;
+    document.getElementById("plan-model").value = model;
+  }
   const shiftSel = document.getElementById("plan-shift").value;
   if (!start || !model) return;
 
@@ -1710,7 +1871,12 @@ function onChecklistItemChange() {
 }
 
 async function loadChecklist() {
-  const month = document.getElementById("chk-month").value, model = document.getElementById("chk-model").value;
+  const month = document.getElementById("chk-month").value;
+  let model = document.getElementById("chk-model").value;
+  if (!model && allSpecs.length) {
+    model = allSpecs[0].model;
+    document.getElementById("chk-model").value = model;
+  }
   const item = document.getElementById("chk-item").value, process = document.getElementById("chk-process").value;
   const viewMode = document.getElementById("chk-view").value;
   const comparePlan = document.getElementById("chk-compare-plan").checked;
@@ -1844,10 +2010,28 @@ function collectDynamicSamples(containerId, prefix) {
   return arr;
 }
 
+function syncEntryDropdowns(sp) {
+  const fillSel = (id, csv, fallback) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const prev = el.value;
+    const opts = (csv || fallback).split(",").map(x => x.trim()).filter(Boolean);
+    const list = opts.length ? opts : fallback.split(",");
+    el.innerHTML = list.map(v => `<option value="${v}">${v}</option>`).join("");
+    if (prev && list.includes(prev)) el.value = prev;
+  };
+  fillSel("ent-line", sp?.lines_csv, "Line 1,Line 2,Line 3,Line 4,Line 5,Line 6");
+  fillSel("ent-mc", sp?.machines_csv, "MC1,MC2,MC3");
+  fillSel("ent-nd", sp?.needles_csv, "#1,#2");
+}
+
 function onEntryProcessChange() {
-  const model = document.getElementById("ent-model").value.trim();
+  const model = (document.getElementById("ent-model").value || "").trim();
   const item = document.getElementById("ent-item").value;
   const proc = document.getElementById("ent-process").value;
+  const sp = allSpecs.find(s => s.model === model && s.item === item && s.process === proc)
+    || allSpecs.find(s => s.item === item && s.process === proc);
+  syncEntryDropdowns(sp);
   const n = getSpecSampleCount(model, item, proc);
   renderDynamicSampleInputs("ent-samples-grid", "ent-s", n, [], "SPL");
 }
@@ -1926,6 +2110,7 @@ function openEditMeas(id) {
   populateItemSelect("em-item", "em-process", r.item, r.process);
   document.getElementById("em-shift").value = r.shift; document.getElementById("em-line").value = r.line; document.getElementById("em-time").value = r.time_slot;
   document.getElementById("em-mc").value = r.machine || ""; document.getElementById("em-nd").value = r.needle || "";
+  document.getElementById("em-note").value = r.action_note || "";
   const vals = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
   const n = Math.max(getSpecSampleCount(r.model, r.item, r.process), vals.length);
   renderDynamicSampleInputs("em-samples-grid", "em-s", n, vals, "SPL");
@@ -1941,6 +2126,7 @@ async function saveMeasEdit(e) {
       item: document.getElementById("em-item").value, process: document.getElementById("em-process").value,
       shift: document.getElementById("em-shift").value, line: document.getElementById("em-line").value.trim(),
       time_slot: document.getElementById("em-time").value, machine: document.getElementById("em-mc").value.trim(), needle: document.getElementById("em-nd").value.trim(),
+      action_note: document.getElementById("em-note").value.trim(),
       samples,
     })});
     closeMeasModal(); loadDashboard();
@@ -2038,12 +2224,17 @@ function runCustomExport(e) {
 async function previewImport() {
   const fi = document.getElementById("import-file-input"); if (!fi.files.length) return alert("Select .xlsx");
   const fd = new FormData(); fd.append("file", fi.files[0]);
-  const url = currentScope === "customer" ? "/api/monitoring/import/preview" : "/api/import/preview";
+  const mode = document.getElementById("import-mode")?.value || "flat";
+  const url = mode === "checksheet"
+    ? "/api/import/checksheet/preview"
+    : (currentScope === "customer" ? "/api/monitoring/import/preview" : "/api/import/preview");
   const res = await fetch(url, { method: "POST", body: fd }); const data = await res.json();
+  if (!res.ok) return alert(data.detail || "Preview failed");
   previewRowsCache = data.rows || [];
   document.getElementById("import-preview-box").classList.remove("hidden");
   const errs = data.data_validation_errors || data.errors || [];
-  document.getElementById("import-summary-lbl").textContent = `Valid Rows: ${previewRowsCache.length} | QUALITY NG: ${data.ng_count || 0} | DATA ERRORS: ${errs.length}`;
+  const csExtra = mode === "checksheet" ? ` | Before: ${previewRowsCache.length} | After: ${data.after_count || 0} | Sheets: ${(data.sheets_scanned || []).length}` : "";
+  document.getElementById("import-summary-lbl").textContent = `Valid Rows: ${previewRowsCache.length} | QUALITY NG: ${data.ng_count || 0} | DATA ERRORS: ${errs.length}${csExtra}`;
   const errBox = document.getElementById("import-errors-box");
   if (errs.length) {
     errBox.classList.remove("hidden");
@@ -2056,16 +2247,25 @@ async function previewImport() {
     ngBox.innerHTML = `QUALITY NG RESULTS: Có <b>${data.ng_count}</b> dòng hợp lệ vượt ngưỡng Spec (USL/LSL) — hệ thống vẫn cho phép lưu và phân loại NG.`;
   } else ngBox.classList.add("hidden");
 
-  document.getElementById("import-preview-tbody").innerHTML = previewRowsCache.map(r => {
+  document.getElementById("import-preview-tbody").innerHTML = previewRowsCache.slice(0, 300).map(r => {
     const sArr = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
     const s3 = sArr.length > 3 ? `${sArr[2] ?? ''} <span class="text-[10px] text-indigo-600 font-semibold">(+${sArr.length - 3})</span>` : (sArr[2] ?? '');
-    return `<tr><td class="p-2">${r.row_num}</td><td class="p-2">${r.measure_date}</td><td class="p-2">${r.process} (${r.item})</td><td class="p-2">${r.line} / ${r.machine || '-'}</td><td class="p-2">${sArr[0] ?? ''}</td><td class="p-2">${sArr[1] ?? ''}</td><td class="p-2">${s3}</td><td class="p-2">${statusBadge(r.status)}</td><td class="p-2 text-[#F43F5E]">${r.ng_details || ''}</td></tr>`;
+    const stgBadge = r.data_stage ? `<span class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${r.data_stage === 'AFTER' ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}">${r.data_stage}</span>` : "";
+    return `<tr><td class="p-2">${r.row_num}</td><td class="p-2">${r.measure_date}</td><td class="p-2">${r.process} (${r.item})${stgBadge}</td><td class="p-2">${r.line} / ${r.machine || '-'}</td><td class="p-2">${sArr[0] ?? ''}</td><td class="p-2">${sArr[1] ?? ''}</td><td class="p-2">${s3}</td><td class="p-2">${statusBadge(r.status)}</td><td class="p-2 text-[#F43F5E]">${r.ng_details || ''}</td></tr>`;
   }).join("");
 }
 async function confirmImport() {
   if (!previewRowsCache.length) return;
+  const mode = document.getElementById("import-mode")?.value || "flat";
   try {
-    if (currentScope === "customer") {
+    if (mode === "checksheet") {
+      const fi = document.getElementById("import-file-input");
+      const res = await api(`/api/import/checksheet/commit?scope=${currentScope}`, { method: "POST", body: JSON.stringify({
+        file_name: fi.files[0]?.name || "checksheet.xlsx",
+        rows: previewRowsCache,
+      })});
+      alert(`Import Checksheet thành công!\n+ Đã lưu: ${res.inserted} dòng (Before & After đồng bộ)\n+ NG: ${res.ng_count}`);
+    } else if (currentScope === "customer") {
       const fi = document.getElementById("import-file-input");
       const res = await api("/api/monitoring/import/commit", { method: "POST", body: JSON.stringify({
         model: document.getElementById("imp-mon-model").value,
@@ -2226,6 +2426,7 @@ async function loadSpcAnalysis() {
   document.getElementById("spc-violations-box").innerHTML = (d.stability_violations || []).length
     ? d.stability_violations.map(v => `<div class="p-2 rounded-lg bg-[#FFFBEB] text-[#B45309] border border-amber-200">${v}</div>`).join("")
     : `<div class="text-[#10B981] font-semibold">Quy trình ổn định (No Nelson Rule 1–3 violations).</div>`;
+  renderBoxplotChart("chartSpcBoxplot", "spcBoxplot", d.boxplot, null, d.spec);
 }
 
 async function loadCustomerReports() {
@@ -2279,7 +2480,10 @@ async function loadSystemSettings() {
   document.getElementById("set-ev-max").value = st.evidence_max_bytes || "5242880";
   document.getElementById("set-spc-ver").value = st.spc_method_version || "O-PMS-SPC-v2.0";
   const db = data.db_status || {};
-  document.getElementById("set-db-info").textContent = `Database: ${db.db_type} | Environment: ${db.env || 'development'}`;
+  const isPg = !!db.is_postgres;
+  document.getElementById("set-db-info").innerHTML = isPg
+    ? `<div class="font-semibold text-emerald-700">Database: PostgreSQL (Lưu vĩnh viễn) | Environment: ${db.env || 'production'}</div><div class="text-[11px] text-slate-500 mt-1">Dữ liệu vận hành được bảo toàn qua các lần restart/sleep trên Render.</div>`
+    : `<div class="font-semibold text-amber-700">Database: SQLite (Tạm thời — dữ liệu sẽ mất khi Render sleep/redeploy) | Env: ${db.env || 'development'}</div><div class="text-[11px] text-slate-600 mt-1">Vui lòng gắn biến môi trường <code>DATABASE_URL</code> (PostgreSQL Neon/Supabase) trong Render → Environment để lưu vĩnh viễn.</div>`;
 }
 async function saveSystemSettings(e) {
   e.preventDefault();

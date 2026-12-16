@@ -476,8 +476,18 @@ def init_db():
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01', ?, 'system@o-pms.local', 'Initial baseline spec')
             """, (s["model"], s["item"], s["process"], s["spec_type"], s["spec_text"], s["usl"], s["cl"], s["lsl"], s["ucl"], s["lcl"], s["control_cycle"], now))
 
-    # Seed real December measurement data ONLY in development if empty
-    if ENV != "production" and _scalar(conn.execute("SELECT COUNT(*) FROM measurements").fetchone()) == 0:
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS system_flags (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """)
+
+    # Seed real December measurement data ONLY ONCE when DB is brand new (tracked by system_flags)
+    seed_flag = conn.execute("SELECT value FROM system_flags WHERE key = 'initial_dec_seed_done'").fetchone()
+    meas_cnt = _scalar(conn.execute("SELECT COUNT(*) FROM measurements").fetchone())
+    if not seed_flag and meas_cnt == 0:
         seed_path = os.path.join(os.path.dirname(__file__), "seed_dec_data.json")
         if os.path.exists(seed_path):
             now = datetime.now().isoformat(timespec="seconds")
@@ -499,6 +509,10 @@ def init_db():
                     for r in rows
                 ],
             )
+            conn.execute("INSERT INTO system_flags (key, value, updated_at) VALUES ('initial_dec_seed_done', '1', ?)", (now,))
+    elif not seed_flag and meas_cnt > 0:
+        now = datetime.now().isoformat(timespec="seconds")
+        conn.execute("INSERT INTO system_flags (key, value, updated_at) VALUES ('initial_dec_seed_done', '1', ?)", (now,))
 
     from migrations import run_migrations
     run_migrations(conn)
