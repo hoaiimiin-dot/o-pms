@@ -754,7 +754,7 @@
     <div class="p-card max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
       <h3 class="font-bold text-slate-800" data-i18n="transfer_title">Transfer: Check → Data Monitoring</h3>
       <p class="text-xs text-slate-500" data-i18n="transfer_desc">Chỉ chuyển các điểm đạt OK (bao gồm After OK). Dòng đã sửa tay bên Data Monitoring luôn được khóa bảo vệ.</p>
-      <form onsubmit="executeTransfer(event)" class="space-y-3 text-xs">
+      <form id="transfer-form" novalidate onsubmit="executeTransfer(event)" class="space-y-3 text-xs">
         <div class="grid grid-cols-2 gap-2.5">
           <div>
             <label class="font-medium text-slate-600">Phạm vi thời gian</label>
@@ -821,11 +821,12 @@
         </div>
 
         <div id="tr-preview-box" class="hidden p-3 rounded-xl bg-slate-50 border border-[#E2E8F0] space-y-1.5 text-[11px]"></div>
+        <div id="tr-status-box" class="hidden p-3 rounded-xl border space-y-1 text-[11px]"></div>
 
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" onclick="closeTransferModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button>
           <button type="button" onclick="previewTransfer()" class="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-semibold">Preview</button>
-          <button type="submit" class="px-4 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white rounded-xl font-semibold" data-i18n="btn_run_transfer">Run Transfer</button>
+          <button type="button" id="tr-submit-btn" onclick="executeTransfer(event)" class="px-4 py-2 bg-[#4F46E5] hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-semibold" data-i18n="btn_run_transfer">Thực hiện Transfer</button>
         </div>
       </form>
     </div>
@@ -2057,6 +2058,8 @@ function openTransferModal() {
   if (!document.getElementById("tr-date").value) document.getElementById("tr-date").value = today;
   if (!document.getElementById("tr-start-date").value) document.getElementById("tr-start-date").value = today;
   if (!document.getElementById("tr-end-date").value) document.getElementById("tr-end-date").value = today;
+  const stBox = document.getElementById("tr-status-box");
+  if (stBox) { stBox.classList.add("hidden"); stBox.innerHTML = ""; }
   onTransferScopeChange();
   document.getElementById("transfer-modal").classList.remove("hidden");
 }
@@ -2082,26 +2085,57 @@ function buildTransferPayload(idemKey = null) {
   };
 }
 async function previewTransfer() {
+  const stBox = document.getElementById("tr-status-box");
+  if (stBox) stBox.classList.add("hidden");
   try {
     const res = await api("/api/transfer/preview", { method: "POST", body: JSON.stringify(buildTransferPayload()) });
     const box = document.getElementById("tr-preview-box");
     box.classList.remove("hidden");
     box.innerHTML = `<div class="font-bold text-slate-800">Preview (${res.scope_desc} | ${res.policy} | ${res.data_stage}):</div>
       <div>+ Sẽ thêm mới: <b>${res.to_insert}</b> | Cập nhật: <b>${res.to_update}</b> | Bảo vệ (Sửa tay/Released): <b>${res.protected_count}</b> | Giữ nguyên: <b>${res.skipped_existing}</b> | Bỏ qua NG: <b>${res.skipped_ng}</b></div>`;
-  } catch (err) { alert(err.message); }
+  } catch (err) {
+    if (stBox) {
+      stBox.className = "p-3 rounded-xl border border-rose-200 bg-[#FFF1F2] text-[#F43F5E] space-y-1 text-[11px] font-medium";
+      stBox.textContent = `Lỗi Preview: ${err.message || err}`;
+      stBox.classList.remove("hidden");
+    } else alert(err.message);
+  }
 }
 async function executeTransfer(e) {
-  e.preventDefault();
+  if (e && e.preventDefault) e.preventDefault();
+  const btn = document.getElementById("tr-submit-btn");
+  const stBox = document.getElementById("tr-status-box");
   const idemKey = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const prevText = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Đang thực hiện Transfer..."; }
+  if (stBox) {
+    stBox.className = "p-3 rounded-xl border border-indigo-200 bg-[#EEF2FF] text-[#4F46E5] space-y-1 text-[11px] font-medium";
+    stBox.textContent = "Đang đồng bộ dữ liệu từ Check sang Data Monitoring...";
+    stBox.classList.remove("hidden");
+  }
   try {
-    const res = await api("/api/transfer", { method: "POST", body: JSON.stringify(buildTransferPayload(idemKey)) });
-    closeTransferModal();
-    alert(`Transfer hoàn tất (Batch #${res.batch_id}, Dataset v${res.dataset_version_number})!\n+ Thêm mới: ${res.inserted}\n+ Cập nhật: ${res.updated}\n+ Bảo vệ (Sửa tay/Released): ${res.skipped_protected}\n+ Giữ nguyên: ${res.skipped_existing}\n+ Bỏ qua NG: ${res.skipped_ng}`);
+    const payload = buildTransferPayload(idemKey);
+    const res = await api("/api/transfer", { method: "POST", body: JSON.stringify(payload) });
+    if (stBox) {
+      stBox.className = "p-3 rounded-xl border border-emerald-200 bg-[#ECFDF5] text-[#047857] space-y-1 text-[11px]";
+      stBox.innerHTML = `<div class="font-bold">Transfer hoàn tất (Batch #${res.batch_id}, Dataset v${res.dataset_version_number})!</div>
+        <div>+ Thêm mới: <b>${res.inserted}</b> | Cập nhật: <b>${res.updated}</b> | Bảo vệ: <b>${res.skipped_protected}</b> | Giữ nguyên: <b>${res.skipped_existing}</b> | Bỏ qua NG: <b>${res.skipped_ng}</b></div>`;
+      stBox.classList.remove("hidden");
+    }
     if (currentScope === "customer") {
       if (!document.getElementById("tab-overview").classList.contains("hidden")) loadOverview();
       if (!document.getElementById("tab-daily").classList.contains("hidden")) loadDashboard();
     }
-  } catch (err) { alert(err.message); }
+    if (currentUser?.role === "admin") loadAuditLogs();
+  } catch (err) {
+    if (stBox) {
+      stBox.className = "p-3 rounded-xl border border-rose-200 bg-[#FFF1F2] text-[#F43F5E] space-y-1 text-[11px] font-medium";
+      stBox.textContent = `Lỗi Transfer: ${err.message || err}`;
+      stBox.classList.remove("hidden");
+    } else alert(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prevText || t("btn_run_transfer"); }
+  }
 }
 
 function openEditMeas(id) {
