@@ -127,7 +127,12 @@ class DBConnection:
 
     def executemany(self, sql: str, seq_of_params):
         cur = self._conn.cursor()
-        cur.executemany(self._adapt_sql(sql), seq_of_params)
+        adapted = self._adapt_sql(sql)
+        if IS_POSTGRES:
+            import psycopg2.extras
+            psycopg2.extras.execute_batch(cur, adapted, seq_of_params, page_size=500)
+        else:
+            cur.executemany(adapted, seq_of_params)
         return cur
 
     def cursor(self):
