@@ -470,8 +470,19 @@
         <section id="tab-entry" class="hidden tab-pane space-y-6">
           <div class="grid md:grid-cols-2 gap-6">
             <div class="p-card p-5 space-y-4">
-              <div class="flex items-center justify-between"><h2 class="font-bold text-slate-800" data-i18n="import_title">1. Import Excel</h2><a href="/api/import-template" class="text-xs font-semibold text-[#4F46E5] hover:underline" data-i18n="dl_template">↓ Tải file mẫu</a></div>
-              <p class="text-xs text-slate-500" data-i18n="import_desc">Upload file Excel dạng bảng phẳng.</p>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-bold text-slate-800" data-i18n="import_title">1. Import Excel</h2>
+                <div class="flex flex-wrap gap-2 text-[11px] font-semibold">
+                  <a href="/api/import-template?template_type=check" class="text-[#4F46E5] hover:underline">↓ Mẫu Check</a>
+                  <a href="/api/import-template?template_type=monitoring_before" class="text-[#10B981] hover:underline">↓ Mẫu Mon. Before</a>
+                  <a href="/api/import-template?template_type=monitoring_after" class="text-[#F59E0B] hover:underline">↓ Mẫu Mon. After</a>
+                </div>
+              </div>
+              <div id="mon-import-opts" class="hidden grid grid-cols-2 gap-2 text-xs">
+                <div><label class="text-slate-500">Model / Project</label><select id="imp-mon-model" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"><option value="SO1C34">SO1C34</option></select></div>
+                <div><label class="text-slate-500">Data Stage</label><select id="imp-mon-stage" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white"><option value="BEFORE">BEFORE</option><option value="AFTER">AFTER</option></select></div>
+              </div>
+              <p class="text-xs text-slate-500" data-i18n="import_desc">Upload file Excel dạng bảng phẳng. Giá trị hợp lệ vượt USL/LSL được phân loại NG và vẫn cho phép lưu.</p>
               <input id="import-file-input" type="file" accept=".xlsx" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#EEF2FF] file:text-[#4F46E5]" />
               <button onclick="previewImport()" class="px-4 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl" data-i18n="btn_preview">Kiểm tra & Preview</button>
             </div>
@@ -494,8 +505,9 @@
             </div>
           </div>
           <div id="import-preview-box" class="hidden p-card overflow-hidden">
-            <div class="p-4 border-b border-slate-200 flex justify-between items-center"><div><h3 class="font-bold text-sm">Preview Import</h3><p id="import-summary-lbl" class="text-xs text-slate-500"></p></div><button onclick="confirmImport()" class="px-4 py-2 bg-[#10B981] text-white text-xs font-semibold rounded-xl" data-i18n="btn_confirm_import">Xác nhận Lưu</button></div>
-            <div id="import-errors-box" class="hidden p-3 bg-amber-50 text-amber-800 text-xs"></div>
+            <div class="p-4 border-b border-slate-200 flex justify-between items-center"><div><h3 class="font-bold text-sm">Preview Import</h3><p id="import-summary-lbl" class="text-xs text-slate-500"></p></div><button id="btn-confirm-import" onclick="confirmImport()" class="px-4 py-2 bg-[#10B981] text-white text-xs font-semibold rounded-xl" data-i18n="btn_confirm_import">Xác nhận Lưu</button></div>
+            <div id="import-errors-box" class="hidden p-3 bg-[#FFF1F2] text-[#F43F5E] border-b border-rose-200 text-xs font-medium"></div>
+            <div id="import-ng-info-box" class="hidden p-3 bg-[#FFFBEB] text-[#B45309] border-b border-amber-200 text-xs font-medium"></div>
             <div class="overflow-x-auto max-h-96"><table class="w-full text-xs text-left"><thead class="bg-slate-50"><tr><th class="p-2">#</th><th class="p-2">Date</th><th class="p-2">Process</th><th class="p-2">Line / MC</th><th class="p-2">SPL #1</th><th class="p-2">SPL #2</th><th class="p-2">SPL #3</th><th class="p-2">Status</th><th class="p-2">Details</th></tr></thead><tbody id="import-preview-tbody" class="divide-y"></tbody></table></div>
           </div>
         </section>
@@ -963,6 +975,8 @@ function setScope(scope) {
   const perm = getScopePerm();
   const canEntry = isChk ? (perm === "entry" || perm === "edit") : (perm === "edit");
   document.getElementById("nav-entry").classList.toggle("hidden", !canEntry);
+  const monOpts = document.getElementById("mon-import-opts");
+  if (monOpts) monOpts.classList.toggle("hidden", isChk);
 
   if (!document.getElementById("tab-overview").classList.contains("hidden")) loadOverview();
   if (!document.getElementById("tab-daily").classList.contains("hidden")) loadDashboard();
@@ -1921,12 +1935,24 @@ function runCustomExport(e) {
 async function previewImport() {
   const fi = document.getElementById("import-file-input"); if (!fi.files.length) return alert("Select .xlsx");
   const fd = new FormData(); fd.append("file", fi.files[0]);
-  const res = await fetch("/api/import/preview", { method: "POST", body: fd }); const data = await res.json();
+  const url = currentScope === "customer" ? "/api/monitoring/import/preview" : "/api/import/preview";
+  const res = await fetch(url, { method: "POST", body: fd }); const data = await res.json();
   previewRowsCache = data.rows || [];
   document.getElementById("import-preview-box").classList.remove("hidden");
-  document.getElementById("import-summary-lbl").textContent = `Valid: ${previewRowsCache.length} | NG: ${data.ng_count} | Errors: ${(data.errors || []).length}`;
+  const errs = data.data_validation_errors || data.errors || [];
+  document.getElementById("import-summary-lbl").textContent = `Valid Rows: ${previewRowsCache.length} | QUALITY NG: ${data.ng_count || 0} | DATA ERRORS: ${errs.length}`;
   const errBox = document.getElementById("import-errors-box");
-  if (data.errors?.length) { errBox.classList.remove("hidden"); errBox.innerHTML = data.errors.map(e => `<div>• ${e}</div>`).join(""); } else errBox.classList.add("hidden");
+  if (errs.length) {
+    errBox.classList.remove("hidden");
+    errBox.innerHTML = `<div class="font-bold mb-1">DATA VALIDATION ERRORS (Chặn lưu các dòng lỗi định dạng):</div>` + errs.map(e => `<div>• ${e}</div>`).join("");
+  } else errBox.classList.add("hidden");
+
+  const ngBox = document.getElementById("import-ng-info-box");
+  if ((data.ng_count || 0) > 0) {
+    ngBox.classList.remove("hidden");
+    ngBox.innerHTML = `QUALITY NG RESULTS: Có <b>${data.ng_count}</b> dòng hợp lệ vượt ngưỡng Spec (USL/LSL) — hệ thống vẫn cho phép lưu và phân loại NG.`;
+  } else ngBox.classList.add("hidden");
+
   document.getElementById("import-preview-tbody").innerHTML = previewRowsCache.map(r => {
     const sArr = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
     const s3 = sArr.length > 3 ? `${sArr[2] ?? ''} <span class="text-[10px] text-indigo-600 font-semibold">(+${sArr.length - 3})</span>` : (sArr[2] ?? '');
@@ -1936,8 +1962,20 @@ async function previewImport() {
 async function confirmImport() {
   if (!previewRowsCache.length) return;
   try {
-    const res = await api(`/api/import/confirm?scope=${currentScope}`, { method: "POST", body: JSON.stringify({ rows: previewRowsCache }) });
-    alert(`Saved ${res.inserted} rows (${res.ng_count} NG).`); document.getElementById("import-preview-box").classList.add("hidden"); previewRowsCache = [];
+    if (currentScope === "customer") {
+      const fi = document.getElementById("import-file-input");
+      const res = await api("/api/monitoring/import/commit", { method: "POST", body: JSON.stringify({
+        model: document.getElementById("imp-mon-model").value,
+        data_stage: document.getElementById("imp-mon-stage").value,
+        file_name: fi.files[0]?.name || "monitoring_import.xlsx",
+        rows: previewRowsCache,
+      })});
+      alert(`Monitoring Import OK (Batch #${res.batch_id})! Saved ${res.inserted_or_updated} rows (${res.ng_count} NG).`);
+    } else {
+      const res = await api(`/api/import/confirm?scope=${currentScope}`, { method: "POST", body: JSON.stringify({ rows: previewRowsCache }) });
+      alert(`Saved ${res.inserted} rows (${res.ng_count} NG).`);
+    }
+    document.getElementById("import-preview-box").classList.add("hidden"); previewRowsCache = [];
   } catch (err) { alert(err.message); }
 }
 async function submitSingleEntry(e) {

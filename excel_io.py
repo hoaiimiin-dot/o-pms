@@ -47,14 +47,23 @@ BOLD_FONT = Font(bold=True, size=10)
 NORMAL_FONT = Font(size=10)
 
 
-def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
+def generate_import_template_bytes(sample_specs: List[Dict[str, Any]], template_type: str = "check") -> bytes:
     """
-    Generate a clean, simple flat Excel template for easy PQC data import.
+    Generate a clean flat Excel template for:
+    - 'check': Check Data
+    - 'monitoring_before': Monitoring Before
+    - 'monitoring_after': Monitoring After
     Supports dynamic SPL_1..SPL_N up to max sample_count across Master Specs.
     """
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "Import_Data"
+    tt = (template_type or "check").lower()
+    if tt == "monitoring_before":
+        ws.title = "Monitoring_Before"
+    elif tt == "monitoring_after":
+        ws.title = "Monitoring_After"
+    else:
+        ws.title = "Check_Data"
 
     max_spl = max([int(s.get("sample_count") or 3) for s in sample_specs] + [3])
     max_spl = max(3, min(20, max_spl))
@@ -63,6 +72,8 @@ def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
         "Date", "Model", "Item", "Process", "Shift", "Line",
         "Time", "Machine", "Needle"
     ] + [f"SPL_{i}" for i in range(1, max_spl + 1)]
+    if tt == "monitoring_after":
+        headers.append("Action_Note")
     ws.append(headers)
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(1, col_idx)
@@ -75,8 +86,13 @@ def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
 
     today_str = date.today().strftime("%Y-%m-%d")
     pad = [None] * (max_spl - 3)
-    ws.append([today_str, "SO1C34", "Bond Weight", "FPCB", "Day", "Line 1", "Time 1", "MC1", "#1", 1.95, 1.98, 2.01, *pad])
-    ws.append([today_str, "SO1C34", "Push Test", "FPCB AF", "Day", "Line 1", "Time 1", "", "", 1.75, 1.82, 1.69, *pad])
+    row1 = [today_str, "SO1C34", "Bond Weight", "FPCB", "Day", "Line 1", "Time 1", "MC1", "#1", 1.95, 1.98, 2.01, *pad]
+    row2 = [today_str, "SO1C34", "Push Test", "FPCB AF", "Day", "Line 1", "Time 1", "", "", 1.75, 1.82, 1.69, *pad]
+    if tt == "monitoring_after":
+        row1.append("Adjusted dispenser pressure")
+        row2.append("Re-checked after fixture alignment")
+    ws.append(row1)
+    ws.append(row2)
 
     ws_ref = wb.create_sheet("Master_Specs_Ref")
     ref_headers = ["Model", "Item_Group", "Item", "Process", "Sample_Count", "Spec_Type", "USL", "CL", "LSL", "UCL", "LCL", "Unit", "Lines", "Machines", "Needles"]
@@ -103,37 +119,58 @@ def generate_import_template_bytes(sample_specs: List[Dict[str, Any]]) -> bytes:
     return buf.getvalue()
 
 
-def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], Dict[str, Any]]) -> Dict[str, Any]:
+def parse_import_excel_with_mapping(
+    file_bytes: bytes,
+    spec_map: Dict[Tuple[str, str, str], Dict[str, Any]],
+    col_mapping: Dict[str, str] = None,
+) -> Dict[str, Any]:
     """
-    Parse uploaded flat Excel file, validate against spec_map[(model, item, process)],
-    and evaluate OK/NG for every row.
+    Parse uploaded Excel with optional column mapping.
+    Separates DATA VALIDATION ERRORS (format/missing/non-numeric -> blocks commit)
+    from QUALITY NG RESULTS (valid numbers outside USL/LSL -> allowed to commit as NG!).
     """
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
     ws = wb.active
 
+    raw_headers = [str(ws.cell(1, c).value or "").strip() for c in range(1, ws.max_column + 1)]
+    header_lower = [h.lower() for h in raw_headers]
+    col_idx = {h: i + 1 for i, h in enumerate(header_lower) if h}
+
+    # Apply user column mapping if provided: {logical_field: excel_header_name}
+    mapped_idx = dict(col_idx)
+    if col_mapping:
+        raw_map = {h.lower(): i + 1 for i, h in enumerate(raw_headers) if h}
+        for logical, src_col in col_mapping.items():
+            if src_col and src_col.strip().lower() in raw_map:
+                mapped_idx[logical.strip().lower()] = raw_map[src_col.strip().lower()]
+
+    required = ["date", "model", "item", "process", "shift", "line", "time", "spl_1"]
+    missing_cols = [r for r in required if r not in mapped_idx]
+    if missing_cols:
+        return {
+            "detected_columns": [h for h in raw_headers if h],
+            "rows": [],
+            "errors": [f"Thiếu cột bắt buộc trong file Excel: {', '.join(missing_cols)}"],
+            "data_validation_errors": [f"Thiếu cột bắt buộc trong file Excel: {', '.join(missing_cols)}"],
+            "ng_count": 0,
+            "warning_count": 0,
+            "can_commit": False,
+        }
+
+    spl_cols = [(i, f"spl_{i}") for i in range(1, 21) if f"spl_{i}" in mapped_idx]
     rows_out = []
     errors = []
     ng_count = 0
-
-    # Read header row
-    header_row = [str(ws.cell(1, c).value or "").strip().lower() for c in range(1, ws.max_column + 1)]
-    required = ["date", "model", "item", "process", "shift", "line", "time", "spl_1"]
-    col_idx = {h: i + 1 for i, h in enumerate(header_row)}
-    missing_cols = [r for r in required if r not in col_idx]
-    if missing_cols:
-        return {"rows": [], "errors": [f"Thiếu cột bắt buộc trong file Excel: {', '.join(missing_cols)}"], "ng_count": 0}
-
-    spl_cols = [(i, f"spl_{i}") for i in range(1, 21) if f"spl_{i}" in col_idx]
+    warning_count = 0
 
     for r in range(2, ws.max_row + 1):
-        raw_date = ws.cell(r, col_idx["date"]).value
-        model = str(ws.cell(r, col_idx["model"]).value or "").strip()
-        item = str(ws.cell(r, col_idx["item"]).value or "").strip()
-        process = str(ws.cell(r, col_idx["process"]).value or "").strip()
+        raw_date = ws.cell(r, mapped_idx["date"]).value
+        model = str(ws.cell(r, mapped_idx["model"]).value or "").strip()
+        item = str(ws.cell(r, mapped_idx["item"]).value or "").strip()
+        process = str(ws.cell(r, mapped_idx["process"]).value or "").strip()
         if not any([raw_date, model, item, process]):
             continue
 
-        # Parse date
         if isinstance(raw_date, datetime):
             date_str = raw_date.strftime("%Y-%m-%d")
         elif isinstance(raw_date, date):
@@ -151,21 +188,28 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
             errors.append(f"Dòng {r}: Không tìm thấy cấu hình Spec cho ({model} / {item} / {process}).")
             continue
 
-        shift = str(ws.cell(r, col_idx["shift"]).value or "Day").strip()
-        line = str(ws.cell(r, col_idx["line"]).value or "").strip()
-        time_slot = str(ws.cell(r, col_idx["time"]).value or "Time 1").strip()
-        machine = str(ws.cell(r, col_idx["machine"]).value or "").strip() if "machine" in col_idx else ""
-        needle = str(ws.cell(r, col_idx["needle"]).value or "").strip() if "needle" in col_idx else ""
+        shift = str(ws.cell(r, mapped_idx["shift"]).value or "").strip()
+        line = str(ws.cell(r, mapped_idx["line"]).value or "").strip()
+        time_slot = str(ws.cell(r, mapped_idx["time"]).value or "").strip()
+        if not shift or not line or not time_slot:
+            errors.append(f"Dòng {r}: Thiếu trường bắt buộc (Shift / Line / Time).")
+            continue
+        machine = str(ws.cell(r, mapped_idx["machine"]).value or "").strip() if "machine" in mapped_idx else ""
+        needle = str(ws.cell(r, mapped_idx["needle"]).value or "").strip() if "needle" in mapped_idx else ""
 
         spl_vals = []
+        spl_strs = []
         valid_num = True
         for _, k in spl_cols:
-            v = ws.cell(r, col_idx[k]).value
+            v = ws.cell(r, mapped_idx[k]).value
             if v is None or str(v).strip() == "":
                 spl_vals.append(None)
+                spl_strs.append(None)
             else:
                 try:
-                    spl_vals.append(float(v))
+                    fv = float(v)
+                    spl_vals.append(fv)
+                    spl_strs.append(str(v).strip())
                 except (ValueError, TypeError):
                     errors.append(f"Dòng {r}: Giá trị {k.upper()}='{v}' không phải số hợp lệ.")
                     valid_num = False
@@ -174,15 +218,19 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
             continue
         while spl_vals and spl_vals[-1] is None:
             spl_vals.pop()
-        if not spl_vals or all(v is None for v in spl_vals):
-            errors.append(f"Dòng {r}: Tất cả các mẫu SPL đều trống.")
+            spl_strs.pop()
+        if not spl_vals or any(v is None for v in spl_vals):
+            errors.append(f"Dòng {r}: Mẫu SPL bị trống hoặc khuyết giữa chừng.")
             continue
 
+        # Valid numeric row — even if outside USL/LSL, DO NOT reject! Classify as NG / WARNING.
         status, ng_details = evaluate_ok_ng(
             spl_vals, spec["spec_type"], spec["usl"], spec["lsl"], spec.get("ucl"), spec.get("lcl")
         )
         if status == "NG":
             ng_count += 1
+        elif status == "WARNING":
+            warning_count += 1
 
         rows_out.append({
             "row_num": r,
@@ -198,12 +246,24 @@ def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], D
             "spl_1": spl_vals[0] if len(spl_vals) > 0 else None,
             "spl_2": spl_vals[1] if len(spl_vals) > 1 else None,
             "spl_3": spl_vals[2] if len(spl_vals) > 2 else None,
-            "samples": [v for v in spl_vals if v is not None],
+            "samples": [s for s in spl_strs if s is not None],
             "status": status,
             "ng_details": ng_details,
         })
 
-    return {"rows": rows_out, "errors": errors, "ng_count": ng_count}
+    return {
+        "detected_columns": [h for h in raw_headers if h],
+        "rows": rows_out,
+        "errors": errors,
+        "data_validation_errors": errors,
+        "ng_count": ng_count,
+        "warning_count": warning_count,
+        "can_commit": len(rows_out) > 0 and len(errors) == 0,
+    }
+
+
+def parse_import_excel(file_bytes: bytes, spec_map: Dict[Tuple[str, str, str], Dict[str, Any]]) -> Dict[str, Any]:
+    return parse_import_excel_with_mapping(file_bytes, spec_map, None)
 
 
 def export_monitoring_excel(

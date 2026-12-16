@@ -1,10 +1,11 @@
 import os
 import json
 import uuid
+import hashlib
 import calendar
 from datetime import datetime, timedelta
-from typing import Optional, List, Any
-from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFile, File, Query
+from typing import Optional, List, Any, Dict
+from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFile, File, Query, Form
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -17,9 +18,11 @@ from database import (
 from spc_engine import (
     evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr,
     compute_histogram, generate_spc_insights, parse_decimal_samples, build_samples_json, to_decimal,
+    compute_spc_capability_and_stability, compute_boxplot, compare_before_after, SPC_METHOD_VERSION,
 )
 from excel_io import (
-    generate_import_template_bytes, parse_import_excel, export_monitoring_excel, export_all_data_flat_excel,
+    generate_import_template_bytes, parse_import_excel, parse_import_excel_with_mapping,
+    export_monitoring_excel, export_all_data_flat_excel,
     generate_plan_template_bytes, export_plans_excel, parse_plan_excel,
 )
 
@@ -721,15 +724,21 @@ def list_spec_history(user=Depends(get_current_user)):
 
 # ---------- Measurements, Import & OK/NG ----------
 @app.get("/api/import-template")
-def download_import_template(user=Depends(get_current_user)):
+def download_import_template(template_type: str = Query("check"), user=Depends(get_current_user)):
     conn = get_conn()
-    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs ORDER BY item_group, process").fetchall()]
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1 ORDER BY item_group, process").fetchall()]
     conn.close()
-    xlsx_bytes = generate_import_template_bytes(specs)
+    xlsx_bytes = generate_import_template_bytes(specs, template_type=template_type)
+    fname_map = {
+        "check": "PQC_Check_Data_Template.xlsx",
+        "monitoring_before": "PQC_Monitoring_Before_Template.xlsx",
+        "monitoring_after": "PQC_Monitoring_After_Template.xlsx",
+    }
+    fname = fname_map.get(template_type.lower(), "PQC_Simple_Import_Template.xlsx")
     return StreamingResponse(
         iter([xlsx_bytes]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="PQC_Simple_Import_Template.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
 
@@ -737,11 +746,131 @@ def download_import_template(user=Depends(get_current_user)):
 async def preview_import(file: UploadFile = File(...), user=Depends(get_current_user)):
     content = await file.read()
     conn = get_conn()
-    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs").fetchall()]
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1").fetchall()]
     conn.close()
     spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
     result = parse_import_excel(content, spec_map)
     return result
+
+
+# ---------- Independent Monitoring Import (Project -> BEFORE/AFTER -> Mapping -> Preview -> Commit) ----------
+class MonitoringImportCommitReq(BaseModel):
+    project_id: Optional[int] = None
+    model: str = "SO1C34"
+    data_stage: str = "BEFORE"  # 'BEFORE' | 'AFTER'
+    file_name: str = "import.xlsx"
+    rows: List[MeasurementReq]
+
+
+@app.post("/api/monitoring/import/preview")
+async def preview_monitoring_import(
+    file: UploadFile = File(...),
+    col_mapping: Optional[str] = Form(None),
+    user=Depends(get_current_user),
+):
+    require_scope_perm(user, "customer", "edit")
+    content = await file.read()
+    mapping_dict = json.loads(col_mapping) if col_mapping else None
+    conn = get_conn()
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1").fetchall()]
+    conn.close()
+    spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
+    return parse_import_excel_with_mapping(content, spec_map, mapping_dict)
+
+
+@app.post("/api/monitoring/import/commit")
+def commit_monitoring_import(req: MonitoringImportCommitReq, user=Depends(get_current_user), request: Request = None):
+    require_scope_perm(user, "customer", "edit")
+    stage = "AFTER" if (req.data_stage or "BEFORE").upper() == "AFTER" else "BEFORE"
+    conn = get_conn()
+    proj_id = _get_or_create_project(conn, req.model, req.project_id)
+    now = datetime.now().isoformat(timespec="seconds")
+
+    dv = conn.execute(
+        "SELECT * FROM monitoring_dataset_versions WHERE project_id=? AND stage=? ORDER BY version_number DESC LIMIT 1",
+        (proj_id, stage),
+    ).fetchone()
+    if not dv or dict(dv).get("status") == "RELEASED":
+        next_ver = (int(dict(dv)["version_number"]) + 1) if dv else 1
+        conn.execute(
+            "INSERT INTO monitoring_dataset_versions (project_id, stage, version_number, status, note, created_by, created_at) VALUES (?, ?, ?, 'DRAFT', ?, ?, ?)",
+            (proj_id, stage, next_ver, f"Imported from {req.file_name}", user["email"], now),
+        )
+        dv = conn.execute(
+            "SELECT * FROM monitoring_dataset_versions WHERE project_id=? AND stage=? AND version_number=?",
+            (proj_id, stage, next_ver),
+        ).fetchone()
+    dv_id = dict(dv)["id"]
+
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1").fetchall()]
+    hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history").fetchall()]
+    ctrl_rows = [dict(r) for r in conn.execute("SELECT * FROM control_limit_history WHERE approval_status='APPROVED'").fetchall()]
+    spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
+
+    valid_rows = 0
+    ng_rows = 0
+    for row in req.rows:
+        base_sp = spec_map.get((row.model, row.item, row.process))
+        if not base_sp:
+            continue
+        sp = get_effective_spec(hist_rows, base_sp, row.measure_date)
+        ctrl = get_effective_control_limit(ctrl_rows, row.model, row.item, row.process, row.line, row.machine, row.shift, row.measure_date)
+        try:
+            dec_samples, str_samples = _resolve_req_samples_decimal(row.samples, row.spl_1, row.spl_2, row.spl_3)
+        except ValueError as ve:
+            conn.close()
+            raise HTTPException(status_code=400, detail=str(ve))
+        eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
+        eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
+        status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
+        if status == "NG":
+            ng_rows += 1
+        s1, s2, s3 = samples_to_legacy(dec_samples)
+        sj = build_samples_json(str_samples)
+        snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
+        bkey = build_record_key(row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot, row.machine, row.needle)
+
+        ex = conn.execute("SELECT id, is_manual_edited FROM monitoring_records WHERE dataset_version_id=? AND business_key=?", (dv_id, bkey)).fetchone()
+        if ex:
+            if dict(ex).get("is_manual_edited") == 1:
+                continue
+            conn.execute(
+                "UPDATE monitoring_records SET samples_json=?, sample_count=?, spl_1=?, spl_2=?, spl_3=?, status=?, ng_details=?, updated_at=? WHERE id=?",
+                (sj, len(dec_samples), s1, s2, s3, status, ng_details, now, dict(ex)["id"]),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO monitoring_records
+                (dataset_version_id, data_stage, source_system, source_record_id, business_key,
+                 measure_date, model, item, process, shift, line, time_slot, machine, needle,
+                 samples_json, sample_count, spl_1, spl_2, spl_3, status, ng_details,
+                 is_manual_edited, measurement_sequence, is_released, created_by, created_at, updated_at)
+                VALUES (?, ?, 'EXCEL_MONITORING_IMPORT', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?, ?, ?)
+                """,
+                (dv_id, stage, bkey, row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot,
+                 row.machine, row.needle, sj, len(dec_samples), s1, s2, s3, status, ng_details, user["email"], now, now),
+            )
+            rec_id = conn.execute("SELECT id FROM monitoring_records WHERE dataset_version_id=? AND business_key=?", (dv_id, bkey)).fetchone()["id"]
+            conn.execute(
+                "INSERT INTO monitoring_spec_snapshots (monitoring_record_id, snapshot_json, snapshot_source, created_at) VALUES (?, ?, 'LIVE_SPEC', ?)",
+                (rec_id, snap, now),
+            )
+        valid_rows += 1
+
+    conn.execute(
+        """
+        INSERT INTO monitoring_import_batches
+        (project_id, dataset_version_id, data_stage, file_name, total_rows, valid_rows, ng_rows, error_rows, status, imported_by, imported_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'COMMITTED', ?, ?)
+        """,
+        (proj_id, dv_id, stage, req.file_name, len(req.rows), valid_rows, ng_rows, user["email"], now),
+    )
+    batch_id = conn.execute("SELECT MAX(id) AS mid FROM monitoring_import_batches").fetchone()["mid"]
+    log_audit(conn, user, "IMPORT", "MONITORING_IMPORT", f"Batch#{batch_id} ({req.file_name})", "", f"stage={stage}, valid={valid_rows}, ng={ng_rows}", "Import Data Monitoring độc lập", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "batch_id": batch_id, "dataset_version_id": dv_id, "inserted_or_updated": valid_rows, "ng_count": ng_rows}
 
 
 def _resolve_req_samples_decimal(req_samples: Optional[List[Any]], s1: Any, s2: Any, s3: Any):
@@ -1520,7 +1649,9 @@ def overview_dashboard(
     warn_count = sum(1 for r in filtered_rows if r["status"] == "WARNING")
     ng_count = sum(1 for r in filtered_rows if r["status"] == "NG")
     improved_count = sum(1 for r in filtered_rows if r["status"] == "NG" and r.get("is_improved") == 1)
-    ok_rate = round((ok_count / total_records) * 100, 2) if total_records else 100.0
+    ok_rate = round((ok_count / total_records) * 100, 2) if total_records else None
+    warning_rate = round((warn_count / total_records) * 100, 2) if total_records else None
+    ng_rate = round((ng_count / total_records) * 100, 2) if total_records else None
 
     # Group by (item, process)
     by_proc = {(s["item"], s["process"]): [] for s in specs}
@@ -1529,7 +1660,6 @@ def overview_dashboard(
 
     process_comparison = []
     alerts = []
-    cpk_list = []
     for s in specs:
         key = (s["item"], s["process"])
         p_rows = by_proc.get(key, [])
@@ -1537,12 +1667,10 @@ def overview_dashboard(
         p_ng = sum(1 for r in p_rows if r["status"] == "NG")
         p_warn = sum(1 for r in p_rows if r["status"] == "WARNING")
         p_ok = sum(1 for r in p_rows if r["status"] == "OK")
-        p_vals = [v for r in p_rows for v in extract_samples(r)]
-        p_cpk = calc_cpk_imr(p_vals, s["spec_type"], s["usl"], s["lsl"]) if len(p_vals) >= 2 else None
-        if p_cpk is not None:
-            cpk_list.append(p_cpk)
+        spc_res = compute_spc_capability_and_stability(p_rows, s, s.get("unit", ""), s.get("measure_machine", ""))
+        p_cpk = spc_res["cpk"]
         p_ok_rate = round((p_ok / p_total) * 100, 2) if p_total else None
-        p_ng_rate = round((p_ng / p_total) * 100, 2) if p_total else 0.0
+        p_ng_rate = round((p_ng / p_total) * 100, 2) if p_total else None
 
         process_comparison.append({
             "item_group": s["item_group"],
@@ -1555,6 +1683,9 @@ def overview_dashboard(
             "ok_rate": p_ok_rate,
             "ng_rate": p_ng_rate,
             "cpk": p_cpk,
+            "ppk": spc_res["ppk"],
+            "stability_status": spc_res["stability_status"],
+            "capability_status": spc_res["capability_status"],
         })
 
         if p_ng > 0 or p_warn > 0:
@@ -1571,7 +1702,8 @@ def overview_dashboard(
                 "latest_date": sample_bad[0]["measure_date"] if sample_bad else "",
             })
 
-    avg_cpk = round(sum(cpk_list) / len(cpk_list), 2) if cpk_list else None
+    # Per SPC standard: never average Cpk across different processes as a plant KPI
+    avg_cpk = None
 
     # Pareto Chart data (processes with NG + Warning > 0, sorted descending)
     bad_procs = sorted([p for p in process_comparison if p["bad_count"] > 0], key=lambda x: x["bad_count"], reverse=True)
@@ -1686,6 +1818,8 @@ def overview_dashboard(
             "ng_count": ng_count,
             "improved_count": improved_count,
             "ok_rate": ok_rate,
+            "warning_rate": warning_rate,
+            "ng_rate": ng_rate,
             "avg_cpk": avg_cpk,
         },
         "alerts": alerts,
@@ -2351,3 +2485,277 @@ def export_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ---------- Improvement Management & Evidences ----------
+ALLOWED_IMP_STATUSES = {
+    "Open", "In Progress", "Waiting Verification", "Verified", "Closed", "Rejected", "Reopened"
+}
+EVIDENCE_MAX_BYTES = int(os.environ.get("EVIDENCE_MAX_BYTES", str(5 * 1024 * 1024)))
+ALLOWED_EVIDENCE_MIMES = {
+    ".png": ("image/png", b"\x89PNG\r\n\x1a\n"),
+    ".jpg": ("image/jpeg", b"\xff\xd8\xff"),
+    ".jpeg": ("image/jpeg", b"\xff\xd8\xff"),
+    ".pdf": ("application/pdf", b"%PDF"),
+    ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b"PK\x03\x04"),
+}
+
+
+class ImprovementReq(BaseModel):
+    improvement_code: Optional[str] = None
+    project_name: str
+    model: str
+    item: str
+    process: str
+    before_dataset_version_id: Optional[int] = None
+    after_dataset_version_id: Optional[int] = None
+    problem_description: str = ""
+    occurrence_reason: str = ""
+    root_cause: str = ""
+    corrective_action: str = ""
+    preventive_action: str = ""
+    owner: str = ""
+    start_date: str = ""
+    implementation_date: str = ""
+    verification_date: str = ""
+    verification_method: str = ""
+    verification_result: str = ""
+    status: str = "Open"
+
+
+@app.get("/api/improvements")
+def list_improvements(model: Optional[str] = Query(None), status: Optional[str] = Query(None), user=Depends(get_current_user)):
+    conn = get_conn()
+    q = "SELECT * FROM improvement_projects WHERE 1=1"
+    params: List[Any] = []
+    if model:
+        q += " AND model = ?"
+        params.append(model)
+    if status:
+        q += " AND status = ?"
+        params.append(status)
+    q += " ORDER BY id DESC"
+    rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+    conn.close()
+    return {"improvements": rows}
+
+
+@app.post("/api/improvements")
+def create_improvement(req: ImprovementReq, editor=Depends(require_spec_editor), request: Request = None):
+    if req.status not in ALLOWED_IMP_STATUSES:
+        raise HTTPException(status_code=400, detail="Trạng thái Improvement không hợp lệ.")
+    if req.status in ("Verified", "Closed") and not req.verification_result.strip():
+        raise HTTPException(status_code=400, detail="Bắt buộc có kết quả Verification mới được chuyển sang Verified/Closed.")
+    conn = get_conn()
+    now = datetime.now().isoformat(timespec="seconds")
+    code = (req.improvement_code or "").strip() or f"IMP-{now[:10].replace('-','')}-{uuid.uuid4().hex[:4].upper()}"
+    conn.execute(
+        """
+        INSERT INTO improvement_projects
+        (improvement_code, project_name, model, item, process, before_dataset_version_id, after_dataset_version_id,
+         problem_description, occurrence_reason, root_cause, corrective_action, preventive_action, owner,
+         start_date, implementation_date, verification_date, verification_method, verification_result, status, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (code, req.project_name.strip(), req.model.strip(), req.item.strip(), req.process.strip(),
+         req.before_dataset_version_id, req.after_dataset_version_id,
+         req.problem_description, req.occurrence_reason, req.root_cause, req.corrective_action, req.preventive_action, req.owner,
+         req.start_date, req.implementation_date, req.verification_date, req.verification_method, req.verification_result,
+         req.status, editor["email"], now, now),
+    )
+    log_audit(conn, editor, "CREATE", "IMPROVEMENT", code, "", f"status={req.status}, name={req.project_name}", "Tạo dự án cải tiến", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "improvement_code": code}
+
+
+@app.put("/api/improvements/{iid}")
+def update_improvement(iid: int, req: ImprovementReq, editor=Depends(require_spec_editor), request: Request = None):
+    if req.status not in ALLOWED_IMP_STATUSES:
+        raise HTTPException(status_code=400, detail="Trạng thái Improvement không hợp lệ.")
+    if req.status in ("Verified", "Closed") and not req.verification_result.strip():
+        raise HTTPException(status_code=400, detail="Bắt buộc có kết quả Verification mới được chuyển sang Verified/Closed.")
+    conn = get_conn()
+    old = conn.execute("SELECT * FROM improvement_projects WHERE id = ?", (iid,)).fetchone()
+    if not old:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án cải tiến.")
+    old = dict(old)
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        """
+        UPDATE improvement_projects
+        SET project_name=?, model=?, item=?, process=?, before_dataset_version_id=?, after_dataset_version_id=?,
+            problem_description=?, occurrence_reason=?, root_cause=?, corrective_action=?, preventive_action=?, owner=?,
+            start_date=?, implementation_date=?, verification_date=?, verification_method=?, verification_result=?, status=?, updated_at=?
+        WHERE id=?
+        """,
+        (req.project_name.strip(), req.model.strip(), req.item.strip(), req.process.strip(),
+         req.before_dataset_version_id, req.after_dataset_version_id,
+         req.problem_description, req.occurrence_reason, req.root_cause, req.corrective_action, req.preventive_action, req.owner,
+         req.start_date, req.implementation_date, req.verification_date, req.verification_method, req.verification_result,
+         req.status, now, iid),
+    )
+    log_audit(conn, editor, "UPDATE", "IMPROVEMENT", old["improvement_code"], f"status={old['status']}", f"status={req.status}", "Cập nhật dự án cải tiến", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.get("/api/improvements/{iid}/evidences")
+def list_improvement_evidences(iid: int, user=Depends(get_current_user)):
+    conn = get_conn()
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, improvement_project_id, file_name, storage_type, storage_key, mime_type, file_size, checksum_sha256, uploaded_by, uploaded_at FROM improvement_evidences WHERE improvement_project_id=? AND is_active=1 ORDER BY id DESC",
+        (iid,),
+    ).fetchall()]
+    conn.close()
+    return {"evidences": rows}
+
+
+@app.post("/api/improvements/{iid}/evidences")
+async def upload_improvement_evidence(iid: int, file: UploadFile = File(...), editor=Depends(require_spec_editor), request: Request = None):
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="File rỗng.")
+    if len(content) > EVIDENCE_MAX_BYTES:
+        raise HTTPException(status_code=400, detail=f"File vượt quá dung lượng tối đa ({EVIDENCE_MAX_BYTES} bytes).")
+
+    fname = os.path.basename(file.filename or "evidence")
+    ext = os.path.splitext(fname)[1].lower()
+    if ext not in ALLOWED_EVIDENCE_MIMES:
+        raise HTTPException(status_code=400, detail="Định dạng file không được phép (chỉ PNG, JPG, PDF, XLSX).")
+    expected_mime, magic = ALLOWED_EVIDENCE_MIMES[ext]
+    if not content.startswith(magic):
+        raise HTTPException(status_code=400, detail="Chữ ký file (file signature) không khớp với phần mở rộng.")
+
+    sha256 = hashlib.sha256(content).hexdigest()
+    now = datetime.now().isoformat(timespec="seconds")
+    storage_key = f"evidences/{iid}/{uuid.uuid4().hex}_{fname}"
+
+    conn = get_conn()
+    if not conn.execute("SELECT id FROM improvement_projects WHERE id=?", (iid,)).fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án cải tiến.")
+
+    import sqlite3 as _sq
+    blob_param = content if conn.is_pg else _sq.Binary(content)
+    conn.execute(
+        """
+        INSERT INTO improvement_evidences
+        (improvement_project_id, file_name, storage_type, storage_key, mime_type, file_size, checksum_sha256, content_blob, uploaded_by, uploaded_at, is_active)
+        VALUES (?, ?, 'DB_BLOB', ?, ?, ?, ?, ?, ?, ?, 1)
+        """,
+        (iid, fname, storage_key, expected_mime, len(content), sha256, blob_param, editor["email"], now),
+    )
+    eid = conn.execute("SELECT MAX(id) AS mid FROM improvement_evidences").fetchone()["mid"]
+    log_audit(conn, editor, "UPLOAD", "EVIDENCE", f"IMP#{iid}/{fname}", "", f"sha256={sha256[:12]}, size={len(content)}", "Upload minh chứng cải tiến", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "evidence_id": eid, "checksum_sha256": sha256}
+
+
+@app.get("/api/improvements/evidences/{eid}/download")
+def download_improvement_evidence(eid: int, user=Depends(get_current_user)):
+    """Authenticated evidence download (never exposed via public URL)."""
+    conn = get_conn()
+    ev = conn.execute("SELECT * FROM improvement_evidences WHERE id=? AND is_active=1", (eid,)).fetchone()
+    conn.close()
+    if not ev:
+        raise HTTPException(status_code=404, detail="Không tìm thấy file minh chứng.")
+    ev = dict(ev)
+    blob = bytes(ev["content_blob"]) if ev.get("content_blob") is not None else b""
+    return StreamingResponse(
+        iter([blob]),
+        media_type=ev["mime_type"],
+        headers={"Content-Disposition": f'attachment; filename="{ev["file_name"]}"'},
+    )
+
+
+# ---------- Statistical Analysis & Before/After Comparison APIs ----------
+@app.get("/api/spc/analysis")
+def spc_analysis(
+    scope: str = Query("internal"),
+    model: str = Query("SO1C34"),
+    item: str = Query(...),
+    process: str = Query(...),
+    month: Optional[str] = Query(None),
+    line: Optional[str] = Query(None),
+    machine: Optional[str] = Query(None),
+    shift: Optional[str] = Query(None),
+    user=Depends(get_current_user),
+):
+    scope = normalize_scope(scope)
+    require_scope_perm(user, scope, "view")
+    conn = get_conn()
+    sp = conn.execute("SELECT * FROM master_specs WHERE model=? AND item=? AND process=?", (model, item, process)).fetchone()
+    if not sp:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy Spec.")
+    sp = dict(sp)
+    q = "SELECT * FROM measurements WHERE system_scope=? AND model=? AND item=? AND process=? AND COALESCE(is_deleted,0)=0"
+    params: List[Any] = [scope, model, item, process]
+    if month:
+        q += " AND substr(measure_date,1,7)=?"
+        params.append(month)
+    if line:
+        q += " AND line=?"
+        params.append(line)
+    if machine:
+        q += " AND machine=?"
+        params.append(machine)
+    if shift:
+        q += " AND shift=?"
+        params.append(shift)
+    rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+    conn.close()
+    return compute_spc_capability_and_stability(rows, sp, sp.get("unit", ""), sp.get("measure_machine", ""))
+
+
+@app.get("/api/spc/compare")
+def spc_compare(
+    model: str = Query("SO1C34"),
+    item: str = Query(...),
+    process: str = Query(...),
+    before_version_id: Optional[int] = Query(None),
+    after_version_id: Optional[int] = Query(None),
+    month: Optional[str] = Query(None),
+    user=Depends(get_current_user),
+):
+    require_scope_perm(user, "customer", "view")
+    conn = get_conn()
+    sp = conn.execute("SELECT * FROM master_specs WHERE model=? AND item=? AND process=?", (model, item, process)).fetchone()
+    if not sp:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy Spec.")
+    sp = dict(sp)
+
+    if before_version_id and after_version_id:
+        b_rows = [dict(r) for r in conn.execute("SELECT * FROM monitoring_records WHERE dataset_version_id=? AND model=? AND item=? AND process=?", (before_version_id, model, item, process)).fetchall()]
+        a_rows = [dict(r) for r in conn.execute("SELECT * FROM monitoring_records WHERE dataset_version_id=? AND model=? AND item=? AND process=?", (after_version_id, model, item, process)).fetchall()]
+    else:
+        q = "SELECT * FROM measurements WHERE system_scope='internal' AND model=? AND item=? AND process=? AND COALESCE(is_deleted,0)=0"
+        params: List[Any] = [model, item, process]
+        if month:
+            q += " AND substr(measure_date,1,7)=?"
+            params.append(month)
+        all_rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+        b_rows = all_rows
+        a_rows = []
+        for r in all_rows:
+            if r.get("is_improved") == 1 and r.get("after_samples_json"):
+                ar = dict(r)
+                ar["samples_json"] = r["after_samples_json"]
+                ar["status"] = r.get("after_status") or r["status"]
+                a_rows.append(ar)
+            elif r.get("status") == "OK":
+                a_rows.append(r)
+    conn.close()
+
+    b_dates = sorted({r["measure_date"] for r in b_rows})
+    a_dates = sorted({r["measure_date"] for r in a_rows})
+    b_period = f"{b_dates[0]}..{b_dates[-1]}" if b_dates else "No Data"
+    a_period = f"{a_dates[0]}..{a_dates[-1]}" if a_dates else "No Data"
+    b_stats = compute_spc_capability_and_stability(b_rows, sp)
+    a_stats = compute_spc_capability_and_stability(a_rows, sp)
+    return compare_before_after(b_stats, a_stats, b_period, a_period)

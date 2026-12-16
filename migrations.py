@@ -423,11 +423,79 @@ def _m004_up(conn):
     _ensure_col(conn, "audit_logs", "ip_address", "TEXT DEFAULT ''")
 
 
+def _m005_up(conn):
+    pk = "SERIAL PRIMARY KEY" if conn.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    blob_type = "BYTEA" if conn.is_pg else "BLOB"
+
+    conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS monitoring_import_batches (
+        id {pk},
+        project_id INTEGER NOT NULL,
+        dataset_version_id INTEGER NOT NULL,
+        data_stage TEXT NOT NULL DEFAULT 'BEFORE',
+        file_name TEXT NOT NULL,
+        total_rows INTEGER NOT NULL DEFAULT 0,
+        valid_rows INTEGER NOT NULL DEFAULT 0,
+        ng_rows INTEGER NOT NULL DEFAULT 0,
+        error_rows INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'COMMITTED',
+        imported_by TEXT NOT NULL,
+        imported_at TEXT NOT NULL
+    )
+    """)
+
+    conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS improvement_projects (
+        id {pk},
+        improvement_code TEXT UNIQUE NOT NULL,
+        project_name TEXT NOT NULL,
+        model TEXT NOT NULL,
+        item TEXT NOT NULL,
+        process TEXT NOT NULL,
+        before_dataset_version_id INTEGER,
+        after_dataset_version_id INTEGER,
+        problem_description TEXT DEFAULT '',
+        occurrence_reason TEXT DEFAULT '',
+        root_cause TEXT DEFAULT '',
+        corrective_action TEXT DEFAULT '',
+        preventive_action TEXT DEFAULT '',
+        owner TEXT DEFAULT '',
+        start_date TEXT DEFAULT '',
+        implementation_date TEXT DEFAULT '',
+        verification_date TEXT DEFAULT '',
+        verification_method TEXT DEFAULT '',
+        verification_result TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'Open',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """)
+
+    conn.execute(f"""
+    CREATE TABLE IF NOT EXISTS improvement_evidences (
+        id {pk},
+        improvement_project_id INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        storage_type TEXT NOT NULL DEFAULT 'DB_BLOB',
+        storage_key TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        file_size INTEGER NOT NULL,
+        checksum_sha256 TEXT NOT NULL,
+        content_blob {blob_type},
+        uploaded_by TEXT NOT NULL,
+        uploaded_at TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1
+    )
+    """)
+
+
 MIGRATIONS = [
     ("001", "decimal_samples_and_snapshots", _m001_up),
     ("002", "spec_and_control_limit_history", _m002_up),
     ("003", "monitoring_db_and_transfer", _m003_up),
     ("004", "production_plans_rbac_audit", _m004_up),
+    ("005", "phase3_4_import_improvement", _m005_up),
 ]
 
 
@@ -457,8 +525,12 @@ def run_migrations(conn) -> List[str]:
 
 
 def rollback_migration(conn, version: str):
-    """Rollback helper for versioned migrations (004 -> 003 -> 002)."""
-    if version == "004":
+    """Rollback helper for versioned migrations (005 -> 004 -> 003 -> 002)."""
+    if version == "005":
+        conn.execute("DROP TABLE IF EXISTS improvement_evidences")
+        conn.execute("DROP TABLE IF EXISTS improvement_projects")
+        conn.execute("DROP TABLE IF EXISTS monitoring_import_batches")
+    elif version == "004":
         conn.execute("DROP TABLE IF EXISTS user_customer_access")
     elif version == "003":
         conn.execute("DROP TABLE IF EXISTS monitoring_record_versions")

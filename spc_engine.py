@@ -198,7 +198,8 @@ def compute_daily_and_monthly_stats(
     m_mean = _q4(sum(all_vals) / Decimal(len(all_vals))) if all_vals else None
     m_sd = calc_sample_stdev(all_vals)
     m_sd_r = _q4(m_sd)
-    m_cpk = round(sum(daily_cpks) / len(daily_cpks), 2) if daily_cpks else None
+    # Monthly Cpk computed from all monthly values (NEVER average daily Cpks!)
+    m_cpk = calc_cpk_imr(all_vals, spec_type, usl, lsl) if all_vals else None
 
     return {
         "monthly": {
@@ -210,6 +211,278 @@ def compute_daily_and_monthly_stats(
             "count": len(all_vals),
         },
         "daily": daily,
+    }
+
+
+SPC_METHOD_VERSION = "O-PMS-SPC-v2.0 (I-MR d2=1.128, Tukey-Hinges BoxPlot, Nelson-1-2-3)"
+
+
+def _median_dec(sorted_vals: List[Decimal]) -> Decimal:
+    n = len(sorted_vals)
+    mid = n // 2
+    if n % 2 == 1:
+        return sorted_vals[mid]
+    return (sorted_vals[mid - 1] + sorted_vals[mid]) / Decimal("2")
+
+
+def compute_boxplot(vals: List[Union[float, Decimal]]) -> Dict[str, Any]:
+    """
+    Compute Box Plot statistics using Tukey Hinges method (explicitly labeled on reports).
+    - IQR = Q3 - Q1
+    - Fences: [Q1 - 1.5*IQR, Q3 + 1.5*IQR]
+    - Whiskers: min and max values inside the fences
+    """
+    d_vals = sorted([v if isinstance(v, Decimal) else to_decimal(v) for v in vals if to_decimal(v) is not None])
+    n = len(d_vals)
+    if n == 0:
+        return {"method": "Tukey Hinges", "data_status": "No Data", "count": 0}
+    if n == 1:
+        v = _q4(d_vals[0])
+        return {
+            "method": "Tukey Hinges", "data_status": "OK", "count": 1,
+            "q1": v, "median": v, "q3": v, "iqr": 0.0,
+            "whisker_low": v, "whisker_high": v, "outliers": [],
+        }
+
+    median = _median_dec(d_vals)
+    mid = n // 2
+    if n % 2 == 1:
+        lower = d_vals[: mid + 1]
+        upper = d_vals[mid:]
+    else:
+        lower = d_vals[:mid]
+        upper = d_vals[mid:]
+
+    q1 = _median_dec(lower)
+    q3 = _median_dec(upper)
+    iqr = q3 - q1
+    fence_low = q1 - Decimal("1.5") * iqr
+    fence_high = q3 + Decimal("1.5") * iqr
+
+    inliers = [v for v in d_vals if fence_low <= v <= fence_high]
+    outliers = [_q4(v) for v in d_vals if v < fence_low or v > fence_high]
+    w_low = _q4(min(inliers)) if inliers else _q4(q1)
+    w_high = _q4(max(inliers)) if inliers else _q4(q3)
+
+    return {
+        "method": "Tukey Hinges",
+        "data_status": "OK",
+        "count": n,
+        "q1": _q4(q1),
+        "median": _q4(median),
+        "q3": _q4(q3),
+        "iqr": _q4(iqr),
+        "fence_low": _q4(fence_low),
+        "fence_high": _q4(fence_high),
+        "whisker_low": w_low,
+        "whisker_high": w_high,
+        "outliers": outliers,
+    }
+
+
+def _q2(d: Optional[Decimal]) -> Optional[float]:
+    if d is None:
+        return None
+    return float(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def compute_spc_capability_and_stability(
+    rows: List[Dict[str, Any]],
+    spec: Dict[str, Any],
+    unit: str = "",
+    method: str = "",
+) -> Dict[str, Any]:
+    """
+    Compute Process Stability (Nelson 1-2-3) & Process Capability (Cp, Cpk, Pp, Ppk)
+    strictly separating streams: (model, item, process, line, machine, shift, unit, method).
+    """
+    if not rows:
+        return {
+            "method_version": SPC_METHOD_VERSION,
+            "data_status": "No Data",
+            "stability_status": "INSUFFICIENT_DATA",
+            "capability_status": "Unavailable",
+            "stability_violations": [],
+            "total_records": 0,
+            "total_samples": 0,
+            "ok_rate": None,
+            "warning_rate": None,
+            "ng_rate": None,
+            "mean": None, "stdev_overall": None, "sigma_within": None,
+            "cp": None, "cpk": None, "pp": None, "ppk": None,
+            "boxplot": compute_boxplot([]),
+        }
+
+    spec_type = spec.get("spec_type", "2-sided")
+    d_usl = to_decimal(spec.get("usl"))
+    d_lsl = to_decimal(spec.get("lsl"))
+    d_ucl = to_decimal(spec.get("ucl"))
+    d_lcl = to_decimal(spec.get("lcl"))
+    d_cl = to_decimal(spec.get("cl") if spec.get("cl") is not None else spec.get("nominal_value"))
+
+    # Group by independent stream & sort deterministically (equal timestamps ordered by sequence, id)
+    streams: Dict[Tuple, List[Dict[str, Any]]] = {}
+    for r in rows:
+        sk = (
+            r.get("model", ""), r.get("item", ""), r.get("process", ""),
+            r.get("line", ""), r.get("machine", "") or "", r.get("shift", ""),
+            unit or spec.get("unit", ""), method or spec.get("measure_machine", ""),
+        )
+        streams.setdefault(sk, []).append(r)
+
+    all_vals: List[Decimal] = []
+    pooled_mrs: List[Decimal] = []
+    violations: List[str] = []
+
+    ok_cnt, warn_cnt, ng_cnt = 0, 0, 0
+    for r in rows:
+        st = r.get("status", "OK")
+        if st == "NG":
+            ng_cnt += 1
+        elif st == "WARNING":
+            warn_cnt += 1
+        else:
+            ok_cnt += 1
+
+    for sk, s_rows in streams.items():
+        s_rows.sort(key=lambda x: (x.get("measure_date", ""), x.get("time_slot", ""), int(x.get("measurement_sequence") or 1), int(x.get("id") or 0)))
+        s_vals: List[Decimal] = []
+        row_means: List[Decimal] = []
+        for r in s_rows:
+            r_decs = _row_samples(r, use_after=False)
+            if r_decs:
+                s_vals.extend(r_decs)
+                row_means.append(sum(r_decs) / Decimal(len(r_decs)))
+        all_vals.extend(s_vals)
+        if len(s_vals) >= 2:
+            for i in range(1, len(s_vals)):
+                pooled_mrs.append(abs(s_vals[i] - s_vals[i - 1]))
+
+        # Nelson Rules on stream row_means
+        stream_lbl = f"{sk[3]}/{sk[4] or '-'}/{sk[5]}"
+        for m_val in row_means:
+            if (d_lcl is not None and m_val < d_lcl) or (spec_type == "2-sided" and d_ucl is not None and m_val > d_ucl):
+                violations.append(f"Nelson Rule 1 ({stream_lbl}): Mean {float(m_val):.4f} outside UCL/LCL")
+                break
+        if d_cl is not None and len(row_means) >= 9:
+            above, below = 0, 0
+            for m_val in row_means:
+                if m_val > d_cl:
+                    above += 1; below = 0
+                elif m_val < d_cl:
+                    below += 1; above = 0
+                else:
+                    above = below = 0
+                if above >= 9 or below >= 9:
+                    violations.append(f"Nelson Rule 2 ({stream_lbl}): >=9 consecutive points on one side of CL")
+                    break
+        if len(row_means) >= 6:
+            inc, dec = 1, 1
+            for i in range(1, len(row_means)):
+                if row_means[i] > row_means[i - 1]:
+                    inc += 1; dec = 1
+                elif row_means[i] < row_means[i - 1]:
+                    dec += 1; inc = 1
+                else:
+                    inc = dec = 1
+                if inc >= 6 or dec >= 6:
+                    violations.append(f"Nelson Rule 3 ({stream_lbl}): >=6 consecutive increasing/decreasing points")
+                    break
+
+    total_rec = len(rows)
+    ok_rate = round((ok_cnt / total_rec) * 100, 2)
+    warn_rate = round((warn_cnt / total_rec) * 100, 2)
+    ng_rate = round(100.0 - ok_rate - warn_rate, 2) if total_rec > 0 else None
+
+    n = len(all_vals)
+    mean = sum(all_vals) / Decimal(n) if n > 0 else None
+    sd_overall = calc_sample_stdev(all_vals) if n >= 2 else None
+    sigma_within = (sum(pooled_mrs) / Decimal(len(pooled_mrs))) / Decimal("1.128") if pooled_mrs else None
+
+    min_req = 6 if spec_type == "2-sided" else 2
+    data_status = "OK"
+    cp = cpk = pp = ppk = None
+
+    if n < min_req:
+        data_status = "Insufficient Data"
+    elif (sd_overall is None or sd_overall <= Decimal("1e-12")) and (sigma_within is None or sigma_within <= Decimal("1e-12")):
+        data_status = "Zero Variation"
+    else:
+        if sigma_within is not None and sigma_within > Decimal("1e-12") and d_lsl is not None:
+            cpl = (mean - d_lsl) / (Decimal("3") * sigma_within)
+            if spec_type == "2-sided" and d_usl is not None:
+                cpu = (d_usl - mean) / (Decimal("3") * sigma_within)
+                cp = _q2((d_usl - d_lsl) / (Decimal("6") * sigma_within))
+                cpk = _q2(min(cpu, cpl))
+            else:
+                cpk = _q2(cpl)  # 1-sided LSL-only -> CPL
+        if sd_overall is not None and sd_overall > Decimal("1e-12") and d_lsl is not None:
+            ppl = (mean - d_lsl) / (Decimal("3") * sd_overall)
+            if spec_type == "2-sided" and d_usl is not None:
+                ppu = (d_usl - mean) / (Decimal("3") * sd_overall)
+                pp = _q2((d_usl - d_lsl) / (Decimal("6") * sd_overall))
+                ppk = _q2(min(ppu, ppl))
+            else:
+                ppk = _q2(ppl)  # 1-sided LSL-only -> PPL
+
+    if n < min_req:
+        stability_status = "INSUFFICIENT_DATA"
+        cap_status = "Unavailable"
+    elif violations:
+        stability_status = "UNSTABLE"
+        cap_status = "Provisional"
+    else:
+        stability_status = "STABLE"
+        cap_status = "Established"
+
+    return {
+        "method_version": SPC_METHOD_VERSION,
+        "data_status": data_status,
+        "stability_status": stability_status,
+        "capability_status": cap_status,
+        "stability_violations": violations,
+        "total_records": total_rec,
+        "total_samples": n,
+        "ok_rate": ok_rate,
+        "warning_rate": warn_rate,
+        "ng_rate": ng_rate,
+        "mean": _q4(mean),
+        "stdev_overall": _q4(sd_overall),
+        "sigma_within": _q4(sigma_within),
+        "cp": cp,
+        "cpk": cpk,
+        "pp": pp,
+        "ppk": ppk,
+        "boxplot": compute_boxplot(all_vals),
+    }
+
+
+def compare_before_after(
+    before_stats: Dict[str, Any],
+    after_stats: Dict[str, Any],
+    before_period: str = "",
+    after_period: str = "",
+) -> Dict[str, Any]:
+    """Compare Before vs After with Percentage Points vs Relative Reduction explicitly separated."""
+    b_ng = before_stats.get("ng_rate")
+    a_ng = after_stats.get("ng_rate")
+    pp_diff = round(b_ng - a_ng, 2) if (b_ng is not None and a_ng is not None) else None
+    rel_red = round(((b_ng - a_ng) / b_ng) * 100, 2) if (b_ng is not None and a_ng is not None and b_ng > 0) else None
+
+    b_cpk = before_stats.get("cpk")
+    a_cpk = after_stats.get("cpk")
+    cpk_abs = round(a_cpk - b_cpk, 2) if (b_cpk is not None and a_cpk is not None) else None
+    cpk_rel = round(((a_cpk - b_cpk) / b_cpk) * 100, 2) if (b_cpk is not None and a_cpk is not None and b_cpk > 0) else None
+
+    return {
+        "before_period": before_period,
+        "after_period": after_period,
+        "before": before_stats,
+        "after": after_stats,
+        "ng_rate_percentage_points_change": pp_diff,
+        "ng_rate_relative_reduction_pct": rel_red,
+        "cpk_absolute_improvement": cpk_abs,
+        "cpk_relative_improvement_pct": cpk_rel,
     }
 
 
