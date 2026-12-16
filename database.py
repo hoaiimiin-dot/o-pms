@@ -4,43 +4,76 @@ import json
 import hashlib
 import secrets
 from datetime import datetime
-from typing import List, Optional, Tuple
-from spc_engine import evaluate_ok_ng
+from decimal import Decimal
+from typing import List, Optional, Tuple, Any
+from spc_engine import evaluate_ok_ng, to_decimal, build_samples_json
 
+ENV = os.environ.get("ENV", "development").strip().lower()
 DB_PATH = os.environ.get("PQC_DB_PATH", os.path.join(os.path.dirname(__file__), "pqc_monitoring.db"))
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 IS_POSTGRES = DATABASE_URL.startswith("postgres://") or DATABASE_URL.startswith("postgresql://")
+
+if ENV == "production" and not IS_POSTGRES:
+    raise RuntimeError("ENV=production requires PostgreSQL DATABASE_URL (ephemeral SQLite is forbidden in production).")
 
 
 def get_db_status() -> dict:
     return {
         "is_postgres": IS_POSTGRES,
         "db_type": "PostgreSQL" if IS_POSTGRES else "SQLite",
+        "env": ENV,
     }
 
 
-def extract_samples(row: dict, use_after: bool = False) -> List[float]:
-    """Extract list of float sample values from samples_json (or fallback to spl_1..spl_3)."""
+def extract_samples(row: dict, use_after: bool = False, as_decimal: bool = False) -> List[Any]:
+    """Extract sample values from {"samples": [...], "sample_count": N} (or legacy list / spl_1..spl_3)."""
     json_col = "after_samples_json" if use_after else "samples_json"
     legacy_cols = ("after_spl_1", "after_spl_2", "after_spl_3") if use_after else ("spl_1", "spl_2", "spl_3")
     raw = row.get(json_col)
+    decs: List[Decimal] = []
     if raw:
         try:
-            arr = json.loads(raw) if isinstance(raw, str) else raw
-            if isinstance(arr, list):
-                return [float(x) for x in arr if x is not None]
+            obj = json.loads(raw) if isinstance(raw, str) else raw
+            arr = obj.get("samples", []) if isinstance(obj, dict) else (obj if isinstance(obj, list) else [])
+            decs = [d for d in (to_decimal(x) for x in arr) if d is not None]
         except Exception:
-            pass
-    return [float(row[k]) for k in legacy_cols if row.get(k) is not None]
+            decs = []
+    if not decs:
+        decs = [d for d in (to_decimal(row.get(k)) for k in legacy_cols) if d is not None]
+    return decs if as_decimal else [float(d) for d in decs]
 
 
-def samples_to_legacy(samples: List[Optional[float]]) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+def samples_to_legacy(samples: List[Any]) -> Tuple[Optional[float], Optional[float], Optional[float]]:
     """Return first 3 sample values (padded with None) for backward-compatible spl_1..spl_3 columns."""
-    clean = [float(x) if x is not None else None for x in (samples or [])]
+    clean = [float(to_decimal(x)) if to_decimal(x) is not None else None for x in (samples or [])]
     s1 = clean[0] if len(clean) > 0 else None
     s2 = clean[1] if len(clean) > 1 else None
     s3 = clean[2] if len(clean) > 2 else None
     return s1, s2, s3
+
+
+def build_spec_snapshot(sp: dict, source: str = "LIVE_SPEC", ctrl: Optional[dict] = None) -> str:
+    """Create immutable Spec Snapshot JSON at measurement time."""
+    snap = {
+        "model_code": sp.get("model"),
+        "item": sp.get("item"),
+        "process": sp.get("process"),
+        "group_type": sp.get("item_group"),
+        "spec_mode": sp.get("spec_type"),
+        "spec_text": sp.get("spec_text"),
+        "usl": str(sp["usl"]) if sp.get("usl") is not None else None,
+        "nominal_value": str(sp.get("nominal_value") if sp.get("nominal_value") is not None else sp.get("cl")) if (sp.get("nominal_value") is not None or sp.get("cl") is not None) else None,
+        "lsl": str(sp["lsl"]) if sp.get("lsl") is not None else None,
+        "ucl": str(ctrl["ucl"] if ctrl and ctrl.get("ucl") is not None else sp.get("ucl")) if ((ctrl and ctrl.get("ucl") is not None) or sp.get("ucl") is not None) else None,
+        "center_line": str(ctrl["center_line"] if ctrl and ctrl.get("center_line") is not None else sp.get("cl")) if ((ctrl and ctrl.get("center_line") is not None) or sp.get("cl") is not None) else None,
+        "lcl": str(ctrl["lcl"] if ctrl and ctrl.get("lcl") is not None else sp.get("lcl")) if ((ctrl and ctrl.get("lcl") is not None) or sp.get("lcl") is not None) else None,
+        "unit": sp.get("unit"),
+        "instrument": sp.get("measure_machine"),
+        "control_cycle": sp.get("control_cycle"),
+        "spec_version": int(sp.get("version") or 1),
+        "snapshot_source": source,
+    }
+    return json.dumps(snap, ensure_ascii=False)
 
 
 def build_record_key(
@@ -381,17 +414,26 @@ def init_db():
     conn.execute("UPDATE measurements SET item = 'Grease Weight' WHERE item = 'Grease'")
     conn.execute("UPDATE spec_history SET item = 'Grease Weight' WHERE item = 'Grease'")
 
-    # Seed default users if empty
+    # Seed users: in production use INIT_ADMIN_EMAIL/INIT_ADMIN_PASSWORD (never hardcoded!); in dev seed dev users
     if _scalar(conn.execute("SELECT COUNT(*) FROM users").fetchone()) == 0:
         now = datetime.now().isoformat(timespec="seconds")
-        conn.execute(
-            "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-            ("admin@pqc.local", "PQC Admin", hash_password("Admin@123"), "admin", "edit", "edit", now),
-        )
-        conn.execute(
-            "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-            ("pqc@pqc.local", "PQC Operator", hash_password("Pqc@123"), "operator", "entry", "view", now),
-        )
+        if ENV == "production":
+            init_email = os.environ.get("INIT_ADMIN_EMAIL", "").strip().lower()
+            init_pass = os.environ.get("INIT_ADMIN_PASSWORD", "").strip()
+            if init_email and init_pass:
+                conn.execute(
+                    "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, 'admin', 'edit', 'edit', 1, ?)",
+                    (init_email, "O-PMS Admin", hash_password(init_pass), now),
+                )
+        else:
+            conn.execute(
+                "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                ("admin@pqc.local", "PQC Admin", hash_password("Admin@123"), "admin", "edit", "edit", now),
+            )
+            conn.execute(
+                "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                ("pqc@pqc.local", "PQC Operator", hash_password("Pqc@123"), "pqc_operator", "entry", "view", now),
+            )
     else:
         conn.execute("UPDATE users SET perm_check='edit', perm_monitoring='edit' WHERE role='admin'")
 
@@ -434,8 +476,8 @@ def init_db():
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01', ?, 'system@o-pms.local', 'Initial baseline spec')
             """, (s["model"], s["item"], s["process"], s["spec_type"], s["spec_text"], s["usl"], s["cl"], s["lsl"], s["ucl"], s["lcl"], s["control_cycle"], now))
 
-    # Seed real December measurement data if empty
-    if _scalar(conn.execute("SELECT COUNT(*) FROM measurements").fetchone()) == 0:
+    # Seed real December measurement data ONLY in development if empty
+    if ENV != "production" and _scalar(conn.execute("SELECT COUNT(*) FROM measurements").fetchone()) == 0:
         seed_path = os.path.join(os.path.dirname(__file__), "seed_dec_data.json")
         if os.path.exists(seed_path):
             now = datetime.now().isoformat(timespec="seconds")
@@ -450,7 +492,7 @@ def init_db():
                 [
                     (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"],
                      r["time_slot"], r["machine"], r["needle"], r["spl_1"], r["spl_2"], r["spl_3"],
-                     json.dumps([float(r[k]) for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]),
+                     build_samples_json([str(to_decimal(r[k])) for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]),
                      r["status"], r["ng_details"],
                      build_record_key(r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"], r.get("machine") or "", r.get("needle") or ""),
                      now)
@@ -458,6 +500,8 @@ def init_db():
                 ],
             )
 
+    from migrations import run_migrations
+    run_migrations(conn)
     verify_and_fix_shield_can(conn)
     conn.commit()
     conn.close()

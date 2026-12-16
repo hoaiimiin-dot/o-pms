@@ -1,5 +1,6 @@
 import os
 import json
+import uuid
 import calendar
 from datetime import datetime, timedelta
 from typing import Optional, List, Any
@@ -11,9 +12,12 @@ from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from database import (
     get_conn, init_db, hash_password, verify_password,
-    get_db_status, extract_samples, samples_to_legacy, build_record_key,
+    get_db_status, extract_samples, samples_to_legacy, build_record_key, build_spec_snapshot,
 )
-from spc_engine import evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr, compute_histogram, generate_spc_insights
+from spc_engine import (
+    evaluate_ok_ng, compute_daily_and_monthly_stats, calc_cpk_imr,
+    compute_histogram, generate_spc_insights, parse_decimal_samples, build_samples_json, to_decimal,
+)
 from excel_io import (
     generate_import_template_bytes, parse_import_excel, export_monitoring_excel, export_all_data_flat_excel,
     generate_plan_template_bytes, export_plans_excel, parse_plan_excel,
@@ -47,9 +51,14 @@ def get_current_user(request: Request):
     if not user or not user["is_active"]:
         raise HTTPException(status_code=401, detail="Tài khoản không tồn tại hoặc đã bị khóa.")
     u = dict(user)
+    if u["role"] == "operator":
+        u["role"] = "pqc_operator"
     if u["role"] == "admin":
         u["perm_check"] = "edit"
         u["perm_monitoring"] = "edit"
+    elif u["role"] == "customer_viewer":
+        u["perm_check"] = "none"
+        u["perm_monitoring"] = "view"
     return u
 
 
@@ -62,13 +71,20 @@ def normalize_scope(scope: str) -> str:
 
 def require_scope_perm(user: dict, scope: str, min_level: str):
     """
-    Granular RBAC check:
-    - Check (internal): none < view < entry < edit
-    - Data Monitoring (customer): none < view < edit
+    Granular RBAC check across 4 roles:
+    - admin: full access
+    - qa_manager: Check + Monitoring per perm_check/perm_monitoring, plus Spec/Control Limit management
+    - pqc_operator: Check entry/view, Monitoring per perm_monitoring
+    - customer_viewer: strictly Monitoring view only (no Check access)
     """
-    if user.get("role") == "admin":
+    role = user.get("role", "pqc_operator")
+    if role == "admin":
         return
     sc = normalize_scope(scope)
+    if role == "customer_viewer":
+        if sc != "customer" or min_level != "view":
+            raise HTTPException(status_code=403, detail="Customer Viewer chỉ được xem Data Monitoring.")
+        return
     if sc == "internal":
         rank = {"none": 0, "view": 1, "entry": 2, "edit": 3}
         user_lvl = user.get("perm_check", "entry")
@@ -77,6 +93,12 @@ def require_scope_perm(user: dict, scope: str, min_level: str):
         user_lvl = user.get("perm_monitoring", "view")
     if rank.get(user_lvl, 0) < rank.get(min_level, 1):
         raise HTTPException(status_code=403, detail="Bạn không có quyền thực hiện thao tác này.")
+
+
+def require_spec_editor(user=Depends(get_current_user)):
+    if user.get("role") not in ("admin", "qa_manager"):
+        raise HTTPException(status_code=403, detail="Chỉ Admin hoặc QA Manager mới được chỉnh sửa Spec / Control Limit.")
+    return user
 
 
 def get_effective_spec(hist_rows: list, base_spec: dict, target_date: str) -> dict:
@@ -90,12 +112,42 @@ def get_effective_spec(hist_rows: list, base_spec: dict, target_date: str) -> di
     ]
     if not matched:
         return base_spec
-    matched.sort(key=lambda x: (x["effective_date"], x["id"]), reverse=True)
+    matched.sort(key=lambda x: (x["effective_date"], int(x.get("version") or 1), x["id"]), reverse=True)
     top = dict(matched[0])
     merged = dict(base_spec)
     for k in ("spec_type", "spec_text", "usl", "cl", "lsl", "ucl", "lcl", "control_cycle"):
         merged[k] = top.get(k)
+    merged["nominal_value"] = top.get("nominal_value") if top.get("nominal_value") is not None else top.get("cl")
+    merged["version"] = int(top.get("version") or 1)
     return merged
+
+
+def get_effective_control_limit(ctrl_rows: list, model: str, item: str, process: str, line: str, machine: str, shift: str, target_date: str) -> Optional[dict]:
+    """Resolve APPROVED control limit by process stream & effective_date <= target_date."""
+    matched = [
+        c for c in ctrl_rows
+        if c["model_id"] == model
+        and c["item_id"] == item
+        and c["process_id"] == process
+        and c.get("approval_status", "APPROVED") == "APPROVED"
+        and c["effective_date"] <= target_date
+        and c["line"] in (line, "ALL")
+        and c["machine"] in (machine or "ALL", "ALL")
+        and c["shift"] in (shift, "ALL")
+    ]
+    if not matched:
+        return None
+    def specificity(c):
+        return (
+            1 if c["line"] == line else 0,
+            1 if c["machine"] == (machine or "ALL") else 0,
+            1 if c["shift"] == shift else 0,
+            c["effective_date"],
+            int(c.get("version") or 1),
+            c["id"],
+        )
+    matched.sort(key=specificity, reverse=True)
+    return dict(matched[0])
 
 
 def require_admin(user=Depends(get_current_user)):
@@ -104,13 +156,17 @@ def require_admin(user=Depends(get_current_user)):
     return user
 
 
-def log_audit(conn, user, action: str, target_type: str, target_name: str, old_val: str, new_val: str, reason: str = ""):
+def log_audit(conn, user, action: str, target_type: str, target_name: str, old_val: str, new_val: str, reason: str = "", request: Optional[Request] = None):
+    req_id = str(uuid.uuid4())[:12]
+    ip_addr = request.client.host if (request and request.client) else ""
     conn.execute(
         """
-        INSERT INTO audit_logs (changed_at, user_email, user_name, action, target_type, target_name, old_value, new_value, reason)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO audit_logs
+        (changed_at, user_id, user_email, user_name, action, target_type, target_name, entity_type, entity_id, old_value, new_value, reason, request_id, ip_address)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (datetime.now().isoformat(timespec="seconds"), user["email"], user["full_name"], action, target_type, target_name, old_val, new_val, reason),
+        (datetime.now().isoformat(timespec="seconds"), user.get("id"), user["email"], user["full_name"],
+         action, target_type, target_name, target_type, target_name, old_val, new_val, reason, req_id, ip_addr),
     )
 
 
@@ -205,7 +261,36 @@ class TransferReq(BaseModel):
     item_group: Optional[str] = None
     item: Optional[str] = None
     process: Optional[str] = None
-    conflict_mode: str = "smart_sync"  # 'append_only' | 'smart_sync' | 'overwrite_unlocked'
+    conflict_mode: str = "smart_sync"  # legacy alias
+    policy: Optional[str] = None  # 'KEEP_EXISTING' | 'REPLACE_EXISTING' | 'CREATE_NEW_VERSION'
+    data_stage: str = "BEFORE"  # 'BEFORE' | 'AFTER'
+    project_id: Optional[int] = None
+    idempotency_key: Optional[str] = None
+
+
+class ControlLimitReq(BaseModel):
+    model_id: str
+    item_id: str
+    process_id: str
+    line: str = "ALL"
+    machine: str = "ALL"
+    shift: str = "ALL"
+    chart_type: str = "I-MR"
+    ucl: Optional[float] = None
+    center_line: Optional[float] = None
+    lcl: Optional[float] = None
+    calculation_method: str = "I-MR"
+    baseline_start_date: str = ""
+    baseline_end_date: str = ""
+    effective_date: str
+    approval_status: str = "APPROVED"
+    source_type: str = "MANUAL_APPROVED"
+
+
+class CustomerAccessReq(BaseModel):
+    project_id: int
+    customer_name: str = "Customer"
+    can_view: int = 1
 
 
 class WorkStatusReq(BaseModel):
@@ -267,7 +352,7 @@ def register(req: RegisterReq, response: Response):
     conn.close()
     token = SERIALIZER.dumps({"uid": uid})
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=86400 * 7)
-    return {"ok": True, "user": {"id": uid, "email": email_clean, "full_name": req.full_name.strip(), "role": "operator", "perm_check": "entry", "perm_monitoring": "view"}}
+    return {"ok": True, "user": {"id": uid, "email": email_clean, "full_name": req.full_name.strip(), "role": "pqc_operator", "perm_check": "entry", "perm_monitoring": "view"}}
 
 
 @app.post("/api/auth/login")
@@ -281,10 +366,11 @@ def login(req: LoginReq, response: Response):
         raise HTTPException(status_code=403, detail="Tài khoản đã bị khóa.")
     token = SERIALIZER.dumps({"uid": user["id"]})
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", max_age=86400 * 7)
-    p_chk = "edit" if user["role"] == "admin" else user["perm_check"]
-    p_mon = "edit" if user["role"] == "admin" else user["perm_monitoring"]
-    u_out = {"id": user["id"], "email": user["email"], "full_name": user["full_name"], "role": user["role"], "perm_check": p_chk, "perm_monitoring": p_mon}
-    if user["role"] == "admin":
+    role = "pqc_operator" if user["role"] == "operator" else user["role"]
+    p_chk = "edit" if role == "admin" else ("none" if role == "customer_viewer" else user["perm_check"])
+    p_mon = "edit" if role == "admin" else ("view" if role == "customer_viewer" else user["perm_monitoring"])
+    u_out = {"id": user["id"], "email": user["email"], "full_name": user["full_name"], "role": role, "perm_check": p_chk, "perm_monitoring": p_mon}
+    if role == "admin":
         u_out["db_status"] = get_db_status()
     return {"ok": True, "user": u_out}
 
@@ -324,17 +410,23 @@ def create_user(req: UserCreateReq, admin=Depends(require_admin)):
     if conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone():
         conn.close()
         raise HTTPException(status_code=400, detail="Email đã tồn tại.")
+    role = "pqc_operator" if req.role == "operator" else req.role
+    if role not in ("admin", "qa_manager", "pqc_operator", "customer_viewer"):
+        conn.close()
+        raise HTTPException(status_code=400, detail="Role không hợp lệ (admin, qa_manager, pqc_operator, customer_viewer).")
     now = datetime.now().isoformat(timespec="seconds")
-    p_chk = "edit" if req.role == "admin" else req.perm_check
-    p_mon = "edit" if req.role == "admin" else req.perm_monitoring
+    p_chk = "edit" if role == "admin" else ("none" if role == "customer_viewer" else req.perm_check)
+    p_mon = "edit" if role == "admin" else ("view" if role == "customer_viewer" else req.perm_monitoring)
     conn.execute(
         "INSERT INTO users (email, full_name, password_hash, role, perm_check, perm_monitoring, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-        (email, req.full_name.strip(), hash_password(req.password), req.role, p_chk, p_mon, now),
+        (email, req.full_name.strip(), hash_password(req.password), role, p_chk, p_mon, now),
     )
-    log_audit(conn, admin, "CREATE", "USER", email, "", f"name={req.full_name}, role={req.role}, check={p_chk}, mon={p_mon}", "Admin tạo tài khoản")
+    log_audit(conn, admin, "CREATE", "USER", email, "", f"name={req.full_name}, role={role}, check={p_chk}, mon={p_mon}", "Admin tạo tài khoản")
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
 
 
 
@@ -345,17 +437,21 @@ def update_user(uid: int, req: UserUpdateReq, admin=Depends(require_admin)):
     if not old:
         conn.close()
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
-    p_chk = "edit" if req.role == "admin" else req.perm_check
-    p_mon = "edit" if req.role == "admin" else req.perm_monitoring
+    role = "pqc_operator" if req.role == "operator" else req.role
+    if role not in ("admin", "qa_manager", "pqc_operator", "customer_viewer"):
+        conn.close()
+        raise HTTPException(status_code=400, detail="Role không hợp lệ.")
+    p_chk = "edit" if role == "admin" else ("none" if role == "customer_viewer" else req.perm_check)
+    p_mon = "edit" if role == "admin" else ("view" if role == "customer_viewer" else req.perm_monitoring)
     if req.password:
         conn.execute(
             "UPDATE users SET full_name=?, role=?, perm_check=?, perm_monitoring=?, is_active=?, password_hash=? WHERE id=?",
-            (req.full_name.strip(), req.role, p_chk, p_mon, req.is_active, hash_password(req.password), uid),
+            (req.full_name.strip(), role, p_chk, p_mon, req.is_active, hash_password(req.password), uid),
         )
     else:
         conn.execute(
             "UPDATE users SET full_name=?, role=?, perm_check=?, perm_monitoring=?, is_active=? WHERE id=?",
-            (req.full_name.strip(), req.role, p_chk, p_mon, req.is_active, uid),
+            (req.full_name.strip(), role, p_chk, p_mon, req.is_active, uid),
         )
     log_audit(
         conn, admin, "UPDATE", "USER", old["email"],
@@ -366,6 +462,8 @@ def update_user(uid: int, req: UserUpdateReq, admin=Depends(require_admin)):
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
 
 
 
@@ -385,31 +483,65 @@ def delete_user(uid: int, admin=Depends(require_admin)):
     return {"ok": True}
 
 
-
-# ---------- Master Specs & Audit Log ----------
-@app.get("/api/specs")
-def list_specs(user=Depends(get_current_user)):
+@app.get("/api/users/{uid}/customer-access")
+def get_user_customer_access(uid: int, admin=Depends(require_admin)):
     conn = get_conn()
-    rows = conn.execute("SELECT * FROM master_specs ORDER BY item_group, model, process").fetchall()
+    rows = [dict(r) for r in conn.execute("SELECT * FROM user_customer_access WHERE user_id = ?", (uid,)).fetchall()]
+    conn.close()
+    return {"access": rows}
+
+
+@app.post("/api/users/{uid}/customer-access")
+def set_user_customer_access(uid: int, req: CustomerAccessReq, admin=Depends(require_admin)):
+    conn = get_conn()
+    now = datetime.now().isoformat(timespec="seconds")
+    ex = conn.execute("SELECT id FROM user_customer_access WHERE user_id=? AND project_id=?", (uid, req.project_id)).fetchone()
+    if ex:
+        conn.execute("UPDATE user_customer_access SET customer_name=?, can_view=? WHERE id=?", (req.customer_name, req.can_view, ex["id"]))
+    else:
+        conn.execute(
+            "INSERT INTO user_customer_access (user_id, project_id, customer_name, can_view, created_at) VALUES (?, ?, ?, ?, ?)",
+            (uid, req.project_id, req.customer_name, req.can_view, now),
+        )
+    log_audit(conn, admin, "UPSERT", "CUSTOMER_ACCESS", f"user={uid}|proj={req.project_id}", "", f"can_view={req.can_view}", "Phân quyền Customer Viewer")
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+# ---------- Master Specs, Spec History, Control Limit History & Audit Log ----------
+@app.get("/api/specs")
+def list_specs(include_inactive: bool = Query(False), user=Depends(get_current_user)):
+    conn = get_conn()
+    q = "SELECT * FROM master_specs" + ("" if include_inactive else " WHERE is_active = 1") + " ORDER BY item_group, model, process"
+    rows = conn.execute(q).fetchall()
     conn.close()
     return {"specs": [dict(r) for r in rows]}
 
 
 @app.post("/api/specs")
-def create_spec(req: SpecReq, admin=Depends(require_admin)):
+def create_spec(req: SpecReq, editor=Depends(require_spec_editor), request: Request = None):
     if req.sample_count < 1 or req.sample_count > 20:
         raise HTTPException(status_code=400, detail="Số lượng sample (sample_count) phải từ 1 đến 20.")
     conn = get_conn()
-    if conn.execute("SELECT id FROM master_specs WHERE model=? AND item=? AND process=?", (req.model, req.item, req.process)).fetchone():
+    existing = conn.execute("SELECT id, is_active FROM master_specs WHERE model=? AND item=? AND process=?", (req.model.strip(), req.item.strip(), req.process.strip())).fetchone()
+    if existing:
         conn.close()
-        raise HTTPException(status_code=400, detail="Cấu hình Model / Item / Công đoạn này đã tồn tại.")
+        raise HTTPException(status_code=400, detail="Cấu hình Model / Item / Công đoạn này đã tồn tại (hoặc đang ở trạng thái Soft Delete).")
     now = datetime.now().isoformat(timespec="seconds")
     eff_date = (req.effective_date or now[:10]).strip()[:10]
+    if conn.execute(
+        "SELECT id FROM spec_history WHERE model=? AND item=? AND process=? AND effective_date=?",
+        (req.model.strip(), req.item.strip(), req.process.strip(), eff_date),
+    ).fetchone():
+        conn.close()
+        raise HTTPException(status_code=400, detail=f"Đã tồn tại Spec cho ngày hiệu lực {eff_date} (chồng lấn effective_date).")
+
     conn.execute(
         """
         INSERT INTO master_specs
-        (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, unit, measure_machine, lines_csv, machines_csv, needles_csv, sample_count, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (model, item_group, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, unit, measure_machine, lines_csv, machines_csv, needles_csv, sample_count, is_active, version, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)
         """,
         (req.model.strip(), req.item_group.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
          req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), req.unit.strip(), req.measure_machine.strip(),
@@ -418,22 +550,31 @@ def create_spec(req: SpecReq, admin=Depends(require_admin)):
     conn.execute(
         """
         INSERT INTO spec_history
-        (model, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, effective_date, changed_at, changed_by, reason)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (model, item, process, model_id, item_id, process_id, spec_type, spec_text, usl, cl, nominal_value, lsl, ucl, lcl, unit, control_cycle, effective_date, version, changed_at, created_at, changed_by, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
         """,
-        (req.model.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
-         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), eff_date, now, admin["email"], req.reason or "Thêm mới cấu hình"),
+        (req.model.strip(), req.item.strip(), req.process.strip(), req.model.strip(), req.item.strip(), req.process.strip(),
+         req.spec_type, req.spec_text, req.usl, req.cl, req.cl, req.lsl, req.ucl, req.lcl, req.unit.strip(), req.control_cycle.strip(),
+         eff_date, now, now, editor["email"], req.reason or "Thêm mới cấu hình"),
     )
-    new_val = f"Spec={req.spec_text} (USL={req.usl}, CL={req.cl}, LSL={req.lsl}, UCL={req.ucl}, LCL={req.lcl}, Cycle={req.control_cycle}, Eff={eff_date})"
-    log_audit(conn, admin, "CREATE", "SPEC", f"{req.model} | {req.item} | {req.process}", "", new_val, req.reason or "Thêm mới cấu hình")
+    if req.ucl is not None or req.lcl is not None or req.cl is not None:
+        conn.execute(
+            """
+            INSERT INTO control_limit_history
+            (model_id, item_id, process_id, line, machine, shift, chart_type, ucl, center_line, lcl, calculation_method, effective_date, version, approval_status, source_type, created_by, created_at)
+            VALUES (?, ?, ?, 'ALL', 'ALL', 'ALL', 'I-MR', ?, ?, ?, 'I-MR', ?, 1, 'APPROVED', 'MANUAL_APPROVED', ?, ?)
+            """,
+            (req.model.strip(), req.item.strip(), req.process.strip(), req.ucl, req.cl, req.lcl, eff_date, editor["email"], now),
+        )
+    new_val = f"Spec={req.spec_text} (USL={req.usl}, Nominal={req.cl}, LSL={req.lsl}, SampleCount={req.sample_count}, Eff={eff_date})"
+    log_audit(conn, editor, "CREATE", "SPEC", f"{req.model} | {req.item} | {req.process}", "", new_val, req.reason or "Thêm mới cấu hình", request)
     conn.commit()
     conn.close()
     return {"ok": True}
 
 
-
 @app.put("/api/specs/{sid}")
-def update_spec(sid: int, req: SpecReq, admin=Depends(require_admin)):
+def update_spec(sid: int, req: SpecReq, editor=Depends(require_spec_editor), request: Request = None):
     if req.sample_count < 1 or req.sample_count > 20:
         raise HTTPException(status_code=400, detail="Số lượng sample (sample_count) phải từ 1 đến 20.")
     conn = get_conn()
@@ -447,47 +588,118 @@ def update_spec(sid: int, req: SpecReq, admin=Depends(require_admin)):
     old = dict(old)
     now = datetime.now().isoformat(timespec="seconds")
     eff_date = (req.effective_date or now[:10]).strip()[:10]
+    new_ver = int(old.get("version") or 1) + 1
+
+    # Prevent overlapping effective_date with an existing spec_history version if Spec limits changed
+    dup_eff = conn.execute(
+        "SELECT id FROM spec_history WHERE model=? AND item=? AND process=? AND effective_date=?",
+        (req.model.strip(), req.item.strip(), req.process.strip(), eff_date),
+    ).fetchone()
+    if dup_eff and (old["usl"] != req.usl or old["lsl"] != req.lsl or old["cl"] != req.cl):
+        conn.close()
+        raise HTTPException(status_code=400, detail=f"Ngày hiệu lực {eff_date} đã có phiên bản Spec. Vui lòng chọn ngày hiệu lực khác để không chồng lấn lịch sử.")
+
     conn.execute(
         """
         UPDATE master_specs
-        SET model=?, item_group=?, item=?, process=?, spec_type=?, spec_text=?, usl=?, cl=?, lsl=?, ucl=?, lcl=?, control_cycle=?, unit=?, measure_machine=?, lines_csv=?, machines_csv=?, needles_csv=?, sample_count=?, updated_at=?
+        SET model=?, item_group=?, item=?, process=?, spec_type=?, spec_text=?, usl=?, cl=?, lsl=?, ucl=?, lcl=?, control_cycle=?, unit=?, measure_machine=?, lines_csv=?, machines_csv=?, needles_csv=?, sample_count=?, version=?, updated_at=?
         WHERE id=?
         """,
         (req.model.strip(), req.item_group.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
          req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), req.unit.strip(), req.measure_machine.strip(),
-         req.lines_csv, req.machines_csv, req.needles_csv, int(req.sample_count), now, sid),
+         req.lines_csv, req.machines_csv, req.needles_csv, int(req.sample_count), new_ver, now, sid),
     )
-    conn.execute(
-        """
-        INSERT INTO spec_history
-        (model, item, process, spec_type, spec_text, usl, cl, lsl, ucl, lcl, control_cycle, effective_date, changed_at, changed_by, reason)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (req.model.strip(), req.item.strip(), req.process.strip(), req.spec_type, req.spec_text,
-         req.usl, req.cl, req.lsl, req.ucl, req.lcl, req.control_cycle.strip(), eff_date, now, admin["email"], req.reason.strip()),
-    )
-    old_val = f"Spec={old['spec_text']} (USL={old['usl']}, CL={old['cl']}, LSL={old['lsl']}, UCL={old.get('ucl')}, LCL={old.get('lcl')}, Cycle={old.get('control_cycle','')})"
-    new_val = f"Spec={req.spec_text} (USL={req.usl}, CL={req.cl}, LSL={req.lsl}, UCL={req.ucl}, LCL={req.lcl}, Cycle={req.control_cycle}, Eff={eff_date})"
-    log_audit(conn, admin, "UPDATE", "SPEC", f"{req.model} | {req.item} | {req.process}", old_val, new_val, req.reason.strip())
+    if not dup_eff:
+        conn.execute(
+            """
+            INSERT INTO spec_history
+            (model, item, process, model_id, item_id, process_id, spec_type, spec_text, usl, cl, nominal_value, lsl, ucl, lcl, unit, control_cycle, effective_date, version, changed_at, created_at, changed_by, reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (req.model.strip(), req.item.strip(), req.process.strip(), req.model.strip(), req.item.strip(), req.process.strip(),
+             req.spec_type, req.spec_text, req.usl, req.cl, req.cl, req.lsl, req.ucl, req.lcl, req.unit.strip(), req.control_cycle.strip(),
+             eff_date, new_ver, now, now, editor["email"], req.reason.strip()),
+        )
+    old_val = f"Spec={old['spec_text']} (USL={old['usl']}, CL={old['cl']}, LSL={old['lsl']}, v={old.get('version',1)})"
+    new_val = f"Spec={req.spec_text} (USL={req.usl}, CL={req.cl}, LSL={req.lsl}, v={new_ver}, Eff={eff_date})"
+    log_audit(conn, editor, "UPDATE", "SPEC", f"{req.model} | {req.item} | {req.process}", old_val, new_val, req.reason.strip(), request)
     conn.commit()
     conn.close()
     return {"ok": True}
 
 
-
 @app.delete("/api/specs/{sid}")
-def delete_spec(sid: int, reason: str = Query(""), admin=Depends(require_admin)):
+def delete_spec(sid: int, reason: str = Query(""), editor=Depends(require_spec_editor), request: Request = None):
+    """Soft Delete (is_active = 0): never cascades delete to measurements or monitoring_records."""
     conn = get_conn()
     old = conn.execute("SELECT * FROM master_specs WHERE id = ?", (sid,)).fetchone()
     if not old:
         conn.close()
         raise HTTPException(status_code=404, detail="Không tìm thấy cấu hình.")
-    conn.execute("DELETE FROM master_specs WHERE id = ?", (sid,))
-    old_val = f"Spec={old['spec_text']} (USL={old['usl']}, LSL={old['lsl']})"
-    log_audit(conn, admin, "DELETE", "SPEC", f"{old['model']} | {old['item']} | {old['process']}", old_val, "", reason or "Xóa cấu hình")
+    old = dict(old)
+    conn.execute("UPDATE master_specs SET is_active = 0, updated_at = ? WHERE id = ?", (datetime.now().isoformat(timespec="seconds"), sid))
+    old_val = f"Spec={old['spec_text']} (is_active=1)"
+    log_audit(conn, editor, "SOFT_DELETE", "SPEC", f"{old['model']} | {old['item']} | {old['process']}", old_val, "is_active=0", reason or "Ngừng sử dụng cấu hình (Soft Delete)", request)
     conn.commit()
     conn.close()
-    return {"ok": True}
+    return {"ok": True, "soft_deleted": True}
+
+
+@app.get("/api/control-limits")
+def list_control_limits(
+    model: Optional[str] = Query(None),
+    item: Optional[str] = Query(None),
+    process: Optional[str] = Query(None),
+    user=Depends(get_current_user),
+):
+    conn = get_conn()
+    q = "SELECT * FROM control_limit_history WHERE 1=1"
+    params: List[Any] = []
+    if model:
+        q += " AND model_id = ?"
+        params.append(model)
+    if item:
+        q += " AND item_id = ?"
+        params.append(item)
+    if process:
+        q += " AND process_id = ?"
+        params.append(process)
+    q += " ORDER BY effective_date DESC, version DESC, id DESC LIMIT 300"
+    rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+    conn.close()
+    return {"control_limits": rows}
+
+
+@app.post("/api/control-limits")
+def create_control_limit(req: ControlLimitReq, editor=Depends(require_spec_editor), request: Request = None):
+    if req.source_type not in ("AUTO_CALC", "MANUAL_APPROVED"):
+        raise HTTPException(status_code=400, detail="source_type phải là AUTO_CALC hoặc MANUAL_APPROVED.")
+    conn = get_conn()
+    now = datetime.now().isoformat(timespec="seconds")
+    prev = conn.execute(
+        "SELECT MAX(version) AS mv FROM control_limit_history WHERE model_id=? AND item_id=? AND process_id=? AND line=? AND machine=? AND shift=?",
+        (req.model_id, req.item_id, req.process_id, req.line, req.machine, req.shift),
+    ).fetchone()
+    mv = prev["mv"] if isinstance(prev, dict) else prev[0]
+    ver = int(mv or 0) + 1
+    conn.execute(
+        """
+        INSERT INTO control_limit_history
+        (model_id, item_id, process_id, line, machine, shift, chart_type, ucl, center_line, lcl,
+         calculation_method, baseline_start_date, baseline_end_date, effective_date, version, approval_status, source_type, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (req.model_id, req.item_id, req.process_id, req.line, req.machine, req.shift, req.chart_type,
+         req.ucl, req.center_line, req.lcl, req.calculation_method, req.baseline_start_date, req.baseline_end_date,
+         req.effective_date[:10], ver, req.approval_status, req.source_type, editor["email"], now),
+    )
+    log_audit(conn, editor, "CREATE", "CONTROL_LIMIT", f"{req.model_id}|{req.process_id}|{req.line}|{req.shift}", "",
+              f"UCL={req.ucl}, CL={req.center_line}, LCL={req.lcl}, v={ver}", f"Control limit ({req.source_type})", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "version": ver}
+
+
 
 
 
@@ -532,19 +744,19 @@ async def preview_import(file: UploadFile = File(...), user=Depends(get_current_
     return result
 
 
-def _resolve_req_samples(req_samples: Optional[List[Optional[float]]], s1: Optional[float], s2: Optional[float], s3: Optional[float]) -> List[float]:
-    if req_samples is not None:
-        return [float(x) for x in req_samples if x is not None]
-    return [float(x) for x in (s1, s2, s3) if x is not None]
+def _resolve_req_samples_decimal(req_samples: Optional[List[Any]], s1: Any, s2: Any, s3: Any):
+    raw = [x for x in req_samples if x is not None and str(x).strip() != ""] if req_samples is not None else [x for x in (s1, s2, s3) if x is not None and str(x).strip() != ""]
+    return parse_decimal_samples(raw)
 
 
 @app.post("/api/import/confirm")
-def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=Depends(get_current_user)):
+def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=Depends(get_current_user), request: Request = None):
     scope = normalize_scope(scope)
     require_scope_perm(user, scope, "entry")
     conn = get_conn()
-    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs").fetchall()]
+    specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1").fetchall()]
     hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history").fetchall()]
+    ctrl_rows = [dict(r) for r in conn.execute("SELECT * FROM control_limit_history WHERE approval_status='APPROVED'").fetchall()]
     spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
     now = datetime.now().isoformat(timespec="seconds")
     inserted = 0
@@ -555,25 +767,30 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
         if not base_sp:
             continue
         sp = get_effective_spec(hist_rows, base_sp, row.measure_date)
-        samples = _resolve_req_samples(row.samples, row.spl_1, row.spl_2, row.spl_3)
-        if not samples:
-            continue
-        s1, s2, s3 = samples_to_legacy(samples)
+        ctrl = get_effective_control_limit(ctrl_rows, row.model, row.item, row.process, row.line, row.machine, row.shift, row.measure_date)
+        try:
+            dec_samples, str_samples = _resolve_req_samples_decimal(row.samples, row.spl_1, row.spl_2, row.spl_3)
+        except ValueError as ve:
+            conn.close()
+            raise HTTPException(status_code=400, detail=str(ve))
+        s1, s2, s3 = samples_to_legacy(dec_samples)
+        sj = build_samples_json(str_samples)
+        snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
         rk = build_record_key(row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot, row.machine, row.needle)
-        status, ng_details = evaluate_ok_ng(
-            samples,
-            sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
-        )
+        eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
+        eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
+        status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
         if status == "NG":
             ng_count += 1
         conn.execute(
             """
             INSERT INTO measurements
-            (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, samples_json, status, ng_details, system_scope, record_key, is_manual_edited, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3,
+             samples_json, sample_count, spec_snapshot_json, snapshot_source, status, ng_details, system_scope, record_key, is_manual_edited, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LIVE_SPEC', ?, ?, ?, ?, ?, ?, ?)
             """,
             (row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot,
-             row.machine, row.needle, s1, s2, s3, json.dumps(samples), status, ng_details, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
+             row.machine, row.needle, s1, s2, s3, sj, len(dec_samples), snap, status, ng_details, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
         )
         inserted += 1
 
@@ -583,41 +800,49 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
 
 
 @app.post("/api/measurements")
-def add_single_measurement(req: MeasurementReq, scope: str = Query("internal"), user=Depends(get_current_user)):
+def add_single_measurement(req: MeasurementReq, scope: str = Query("internal"), user=Depends(get_current_user), request: Request = None):
     scope = normalize_scope(scope)
     require_scope_perm(user, scope, "entry" if scope == "internal" else "edit")
     conn = get_conn()
     base_sp = conn.execute(
-        "SELECT * FROM master_specs WHERE model=? AND item=? AND process=?",
+        "SELECT * FROM master_specs WHERE model=? AND item=? AND process=? AND is_active=1",
         (req.model, req.item, req.process),
     ).fetchone()
     if not base_sp:
         conn.close()
-        raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho Model/Item/Công đoạn đã chọn.")
-    samples = _resolve_req_samples(req.samples, req.spl_1, req.spl_2, req.spl_3)
-    if not samples:
+        raise HTTPException(status_code=400, detail="Không tìm thấy Spec đang hoạt động cho Model/Item/Công đoạn đã chọn.")
+    try:
+        dec_samples, str_samples = _resolve_req_samples_decimal(req.samples, req.spl_1, req.spl_2, req.spl_3)
+    except ValueError as ve:
         conn.close()
-        raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 giá trị sample.")
+        raise HTTPException(status_code=400, detail=str(ve))
     hist_rows = [dict(r) for r in conn.execute(
         "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
         (req.model, req.item, req.process),
     ).fetchall()]
+    ctrl_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM control_limit_history WHERE model_id=? AND item_id=? AND process_id=? AND approval_status='APPROVED'",
+        (req.model, req.item, req.process),
+    ).fetchall()]
     sp = get_effective_spec(hist_rows, dict(base_sp), req.measure_date)
-    status, ng_details = evaluate_ok_ng(
-        samples,
-        sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
-    )
-    s1, s2, s3 = samples_to_legacy(samples)
+    ctrl = get_effective_control_limit(ctrl_rows, req.model, req.item, req.process, req.line, req.machine, req.shift, req.measure_date)
+    eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
+    eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
+    status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
+    s1, s2, s3 = samples_to_legacy(dec_samples)
+    sj = build_samples_json(str_samples)
+    snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
     rk = build_record_key(req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot, req.machine, req.needle)
     now = datetime.now().isoformat(timespec="seconds")
     conn.execute(
         """
         INSERT INTO measurements
-        (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3, samples_json, status, ng_details, system_scope, record_key, is_manual_edited, created_by, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (measure_date, model, item, process, shift, line, time_slot, machine, needle, spl_1, spl_2, spl_3,
+         samples_json, sample_count, spec_snapshot_json, snapshot_source, status, ng_details, system_scope, record_key, is_manual_edited, created_by, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LIVE_SPEC', ?, ?, ?, ?, ?, ?, ?)
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, s1, s2, s3, json.dumps(samples), status, ng_details, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
+         req.machine, req.needle, s1, s2, s3, sj, len(dec_samples), snap, status, ng_details, scope, rk, 1 if scope == "customer" else 0, user["email"], now),
     )
     conn.commit()
     conn.close()
@@ -641,7 +866,7 @@ def list_measurements(
     scope = normalize_scope(scope)
     require_scope_perm(user, scope, "view")
     conn = get_conn()
-    q = "SELECT * FROM measurements WHERE system_scope = ?"
+    q = "SELECT * FROM measurements WHERE system_scope = ? AND COALESCE(is_deleted, 0) = 0"
     params = [scope]
     if month:
         q += " AND substr(measure_date, 1, 7) = ?"
@@ -683,9 +908,9 @@ def list_measurements(
 
 
 @app.put("/api/measurements/{mid}")
-def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_user)):
+def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_user), request: Request = None):
     conn = get_conn()
-    old = conn.execute("SELECT * FROM measurements WHERE id = ?", (mid,)).fetchone()
+    old = conn.execute("SELECT * FROM measurements WHERE id = ? AND COALESCE(is_deleted, 0) = 0", (mid,)).fetchone()
     if not old:
         conn.close()
         raise HTTPException(status_code=404, detail="Không tìm thấy dữ liệu đo.")
@@ -698,48 +923,61 @@ def update_measurement(mid: int, req: MeasurementReq, user=Depends(get_current_u
     if not base_sp:
         conn.close()
         raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho Model/Item/Công đoạn đã chọn.")
+    try:
+        dec_samples, str_samples = _resolve_req_samples_decimal(req.samples, req.spl_1, req.spl_2, req.spl_3)
+    except ValueError as ve:
+        conn.close()
+        raise HTTPException(status_code=400, detail=str(ve))
     hist_rows = [dict(r) for r in conn.execute(
         "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
         (req.model, req.item, req.process),
     ).fetchall()]
+    ctrl_rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM control_limit_history WHERE model_id=? AND item_id=? AND process_id=? AND approval_status='APPROVED'",
+        (req.model, req.item, req.process),
+    ).fetchall()]
     sp = get_effective_spec(hist_rows, dict(base_sp), req.measure_date)
-    samples = _resolve_req_samples(req.samples, req.spl_1, req.spl_2, req.spl_3)
-    if not samples:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 giá trị sample.")
-    status, ng_details = evaluate_ok_ng(
-        samples,
-        sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
-    )
-    s1, s2, s3 = samples_to_legacy(samples)
+    ctrl = get_effective_control_limit(ctrl_rows, req.model, req.item, req.process, req.line, req.machine, req.shift, req.measure_date)
+    eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
+    eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
+    status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl)
+    s1, s2, s3 = samples_to_legacy(dec_samples)
+    sj = build_samples_json(str_samples)
+    snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
     rk = build_record_key(req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot, req.machine, req.needle)
     is_cust = old["system_scope"] == "customer"
     conn.execute(
         """
         UPDATE measurements
         SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
-            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, record_key=?, status=?, ng_details=?, is_manual_edited=?
+            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, sample_count=?, spec_snapshot_json=?, snapshot_source='LIVE_SPEC', record_key=?, status=?, ng_details=?, is_manual_edited=?
         WHERE id=?
         """,
         (req.measure_date, req.model, req.item, req.process, req.shift, req.line, req.time_slot,
-         req.machine, req.needle, s1, s2, s3, json.dumps(samples), rk, status, ng_details,
+         req.machine, req.needle, s1, s2, s3, sj, len(dec_samples), snap, rk, status, ng_details,
          1 if is_cust else old.get("is_manual_edited", 0), mid),
     )
+    if is_cust:
+        # Also mark monitoring_records as manual_edited
+        conn.execute(
+            "UPDATE monitoring_records SET samples_json=?, sample_count=?, spl_1=?, spl_2=?, spl_3=?, status=?, ng_details=?, is_manual_edited=1, updated_at=? WHERE business_key=?",
+            (sj, len(dec_samples), s1, s2, s3, status, ng_details, datetime.now().isoformat(timespec="seconds"), rk),
+        )
     old_val = f"{old['measure_date']} | {old['item']} | {old['process']} | SPL={extract_samples(old)} -> {old['status']}"
-    new_val = f"{req.measure_date} | {req.item} | {req.process} | SPL={samples} -> {status}"
+    new_val = f"{req.measure_date} | {req.item} | {req.process} | SPL={str_samples} -> {status}"
     act_type = "CUSTOMER_EDIT" if is_cust else "MEASUREMENT"
     reason_txt = "Sửa tay bên Customer (Đã khóa bảo vệ Transfer)" if is_cust else "Chỉnh sửa dữ liệu đo"
-    log_audit(conn, user, "UPDATE", act_type, f"ID#{mid} {req.process}", old_val, new_val, reason_txt)
+    log_audit(conn, user, "UPDATE", act_type, f"ID#{mid} {req.process}", old_val, new_val, reason_txt, request)
     conn.commit()
     conn.close()
     return {"ok": True, "status": status, "ng_details": ng_details, "is_manual_edited": 1 if is_cust else 0}
 
 
 @app.put("/api/measurements/{mid}/after")
-def update_measurement_after(mid: int, req: AfterMeasurementReq, user=Depends(get_current_user)):
+def update_measurement_after(mid: int, req: AfterMeasurementReq, user=Depends(get_current_user), request: Request = None):
     require_scope_perm(user, "internal", "edit")
     conn = get_conn()
-    old = conn.execute("SELECT * FROM measurements WHERE id = ?", (mid,)).fetchone()
+    old = conn.execute("SELECT * FROM measurements WHERE id = ? AND COALESCE(is_deleted, 0) = 0", (mid,)).fetchone()
     if not old:
         conn.close()
         raise HTTPException(status_code=404, detail="Không tìm thấy dữ liệu đo.")
@@ -751,33 +989,33 @@ def update_measurement_after(mid: int, req: AfterMeasurementReq, user=Depends(ge
     if not base_sp:
         conn.close()
         raise HTTPException(status_code=400, detail="Không tìm thấy Spec cho công đoạn này.")
+    try:
+        dec_after, str_after = _resolve_req_samples_decimal(req.after_samples, req.after_spl_1, req.after_spl_2, req.after_spl_3)
+    except ValueError as ve:
+        conn.close()
+        raise HTTPException(status_code=400, detail=str(ve))
     hist_rows = [dict(r) for r in conn.execute(
         "SELECT * FROM spec_history WHERE model=? AND item=? AND process=?",
         (old["model"], old["item"], old["process"]),
     ).fetchall()]
     sp = get_effective_spec(hist_rows, dict(base_sp), old["measure_date"])
-    a_samples = _resolve_req_samples(req.after_samples, req.after_spl_1, req.after_spl_2, req.after_spl_3)
-    if not a_samples:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 giá trị After.")
-    after_status, after_ng = evaluate_ok_ng(
-        a_samples,
-        sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl")
-    )
-    a1, a2, a3 = samples_to_legacy(a_samples)
+    after_status, after_ng = evaluate_ok_ng(dec_after, sp["spec_type"], sp["usl"], sp["lsl"], sp.get("ucl"), sp.get("lcl"))
+    a1, a2, a3 = samples_to_legacy(dec_after)
+    aj = build_samples_json(str_after)
     conn.execute(
         """
         UPDATE measurements
         SET after_spl_1=?, after_spl_2=?, after_spl_3=?, after_samples_json=?, after_status=?, after_ng_details=?, action_note=?, is_improved=1
         WHERE id=?
         """,
-        (a1, a2, a3, json.dumps(a_samples), after_status, after_ng, req.action_note.strip(), mid),
+        (a1, a2, a3, aj, after_status, after_ng, req.action_note.strip(), mid),
     )
     log_audit(
         conn, user, "UPDATE", "AFTER_NG", f"ID#{mid} {old['process']}",
         f"Before={old['status']} {extract_samples(old)}",
-        f"After={after_status} {a_samples}",
+        f"After={after_status} {str_after}",
         req.action_note.strip() or "Nhập kết quả đo lại sau xử lý NG",
+        request,
     )
     conn.commit()
     conn.close()
@@ -785,51 +1023,52 @@ def update_measurement_after(mid: int, req: AfterMeasurementReq, user=Depends(ge
 
 
 @app.delete("/api/measurements/{mid}")
-def delete_measurement(mid: int, user=Depends(get_current_user)):
+def delete_measurement(mid: int, user=Depends(get_current_user), request: Request = None):
+    """Soft Delete measurement (is_deleted = 1) to preserve auditability."""
     conn = get_conn()
-    old = conn.execute("SELECT system_scope FROM measurements WHERE id = ?", (mid,)).fetchone()
+    old = conn.execute("SELECT system_scope, process, measure_date FROM measurements WHERE id = ?", (mid,)).fetchone()
     if old:
         require_scope_perm(user, old["system_scope"], "edit")
-        conn.execute("DELETE FROM measurements WHERE id = ?", (mid,))
+        conn.execute("UPDATE measurements SET is_deleted = 1 WHERE id = ?", (mid,))
+        log_audit(conn, user, "SOFT_DELETE", "MEASUREMENT", f"ID#{mid} {old['process']}", old["measure_date"], "is_deleted=1", "Xóa mềm dòng đo", request)
         conn.commit()
     conn.close()
-    return {"ok": True}
+    return {"ok": True, "soft_deleted": True}
 
 
 
-# ---------- Transfer Internal (After OK) -> Customer (Admin Only) ----------
-@app.post("/api/transfer")
-def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
-    """
-    Transfer only OK records (using After values for improved NG rows) from Internal -> Customer.
-    Supports:
-    - scope_mode: 'date' | 'range' | 'month'
-    - item_group / item / process filtering
-    - conflict_mode: 'append_only' | 'smart_sync' | 'overwrite_unlocked'
-    Never overwrites Customer records that have is_manual_edited = 1.
-    """
-    conn = get_conn()
-    where_clauses = ["model = ?"]
+
+
+# ---------- Monitoring DB, Dataset Versioning & Transfer Engine (Admin Only) ----------
+def _resolve_transfer_policy(req: TransferReq) -> str:
+    if req.policy:
+        p = req.policy.strip().upper()
+        if p in ("KEEP_EXISTING", "REPLACE_EXISTING", "CREATE_NEW_VERSION"):
+            return p
+    cm = (req.conflict_mode or "smart_sync").lower()
+    if cm == "append_only":
+        return "KEEP_EXISTING"
+    return "REPLACE_EXISTING"
+
+
+def _query_transfer_candidates(conn, req: TransferReq):
+    where_clauses = ["model = ?", "COALESCE(is_deleted, 0) = 0"]
     base_params: List[Any] = [req.model]
-
     scope_mode = (req.scope_mode or "month").lower()
     if scope_mode == "date":
         if not req.target_date:
-            conn.close()
             raise HTTPException(status_code=400, detail="Vui lòng chọn Ngày cần Transfer.")
         where_clauses.append("measure_date = ?")
         base_params.append(req.target_date[:10])
         scope_desc = req.target_date[:10]
     elif scope_mode == "range":
         if not req.start_date or not req.end_date:
-            conn.close()
             raise HTTPException(status_code=400, detail="Vui lòng chọn Từ ngày và Đến ngày.")
         where_clauses.append("measure_date >= ? AND measure_date <= ?")
         base_params.extend([req.start_date[:10], req.end_date[:10]])
         scope_desc = f"{req.start_date[:10]}..{req.end_date[:10]}"
     else:
         if not req.month:
-            conn.close()
             raise HTTPException(status_code=400, detail="Vui lòng chọn Tháng cần Transfer.")
         where_clauses.append("substr(measure_date, 1, 7) = ?")
         base_params.append(req.month[:7])
@@ -842,7 +1081,6 @@ def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
             (req.model, req.item_group),
         ).fetchall()
         allowed_pairs = {(r["item"], r["process"]) for r in grp_specs}
-
     if req.item:
         where_clauses.append("item = ?")
         base_params.append(req.item)
@@ -859,33 +1097,234 @@ def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
     ]
     if allowed_pairs is not None:
         internal_rows = [r for r in internal_rows if (r["item"], r["process"]) in allowed_pairs]
+    return internal_rows, where_sql, base_params, allowed_pairs, scope_desc
 
-    conflict_mode = (req.conflict_mode or "smart_sync").lower()
-    if conflict_mode == "overwrite_unlocked":
-        if allowed_pairs is not None:
-            cust_in_scope = conn.execute(
-                f"SELECT id, item, process FROM measurements WHERE system_scope = 'customer' AND is_manual_edited = 0 AND {where_sql}",
-                base_params,
-            ).fetchall()
-            del_ids = [r["id"] for r in cust_in_scope if (r["item"], r["process"]) in allowed_pairs]
-            for did in del_ids:
-                conn.execute("DELETE FROM measurements WHERE id = ?", (did,))
+
+def _get_or_create_project(conn, model: str, project_id: Optional[int] = None) -> int:
+    if project_id:
+        row = conn.execute("SELECT id FROM monitoring_projects WHERE id = ?", (project_id,)).fetchone()
+        if row:
+            return row["id"] if isinstance(row, dict) else row[0]
+    code = f"{model}_DEFAULT"
+    row = conn.execute("SELECT id FROM monitoring_projects WHERE project_code = ?", (code,)).fetchone()
+    if row:
+        return row["id"] if isinstance(row, dict) else row[0]
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        "INSERT INTO monitoring_projects (project_code, name, model, customer_name, is_active, created_at) VALUES (?, ?, ?, 'Customer', 1, ?)",
+        (code, f"{model} Customer Monitoring", model, now),
+    )
+    row = conn.execute("SELECT id FROM monitoring_projects WHERE project_code = ?", (code,)).fetchone()
+    return row["id"] if isinstance(row, dict) else row[0]
+
+
+@app.get("/api/monitoring/datasets")
+def list_monitoring_datasets(model: str = Query("SO1C34"), user=Depends(get_current_user)):
+    require_scope_perm(user, "customer", "view")
+    conn = get_conn()
+    proj_id = _get_or_create_project(conn, model)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM monitoring_dataset_versions WHERE project_id = ? ORDER BY stage, version_number DESC",
+        (proj_id,),
+    ).fetchall()]
+    conn.close()
+    return {"project_id": proj_id, "datasets": rows}
+
+
+@app.post("/api/monitoring/datasets/{vid}/release")
+def release_monitoring_dataset(vid: int, admin=Depends(require_admin), request: Request = None):
+    conn = get_conn()
+    dv = conn.execute("SELECT * FROM monitoring_dataset_versions WHERE id = ?", (vid,)).fetchone()
+    if not dv:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy Dataset Version.")
+    conn.execute("UPDATE monitoring_dataset_versions SET status = 'RELEASED' WHERE id = ?", (vid,))
+    conn.execute("UPDATE monitoring_records SET is_released = 1 WHERE dataset_version_id = ?", (vid,))
+    log_audit(conn, admin, "RELEASE", "DATASET_VERSION", f"DV#{vid}", "DRAFT", "RELEASED", "Release Customer Report Dataset", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "status": "RELEASED"}
+
+
+@app.post("/api/transfer/preview")
+def preview_transfer(req: TransferReq, admin=Depends(require_admin)):
+    conn = get_conn()
+    try:
+        internal_rows, _, _, _, scope_desc = _query_transfer_candidates(conn, req)
+    except HTTPException:
+        conn.close()
+        raise
+    policy = _resolve_transfer_policy(req)
+    stage = "AFTER" if (req.data_stage or "BEFORE").upper() == "AFTER" else "BEFORE"
+    proj_id = _get_or_create_project(conn, req.model, req.project_id)
+
+    dv = conn.execute(
+        "SELECT * FROM monitoring_dataset_versions WHERE project_id=? AND stage=? ORDER BY version_number DESC LIMIT 1",
+        (proj_id, stage),
+    ).fetchone()
+    existing_map = {}
+    dv_released = False
+    if dv:
+        dv = dict(dv)
+        dv_released = dv.get("status") == "RELEASED"
+        for mr in conn.execute("SELECT id, business_key, is_manual_edited, is_released FROM monitoring_records WHERE dataset_version_id=?", (dv["id"],)).fetchall():
+            existing_map[mr["business_key"]] = dict(mr)
+
+    to_insert, to_update, protected, skipped_existing, skipped_ng = 0, 0, 0, 0, 0
+    sample_preview = []
+    for r in internal_rows:
+        if stage == "AFTER":
+            if r.get("is_improved") == 1 and r.get("after_status") == "OK":
+                eff_samples = extract_samples(r, use_after=True, as_decimal=True)
+            else:
+                skipped_ng += 1
+                continue
         else:
-            conn.execute(
-                f"DELETE FROM measurements WHERE system_scope = 'customer' AND is_manual_edited = 0 AND {where_sql}",
-                base_params,
-            )
+            if r["status"] == "OK":
+                eff_samples = extract_samples(r, use_after=False, as_decimal=True)
+            elif r["status"] == "NG" and r.get("is_improved") == 1 and r.get("after_status") == "OK":
+                eff_samples = extract_samples(r, use_after=True, as_decimal=True)
+            else:
+                skipped_ng += 1
+                continue
+        if not eff_samples:
+            skipped_ng += 1
+            continue
 
+        bkey = r.get("record_key") or build_record_key(
+            r["measure_date"], r["model"], r["item"], r["process"],
+            r["shift"], r["line"], r["time_slot"], r.get("machine") or "", r.get("needle") or ""
+        )
+        ex = existing_map.get(bkey)
+        action = "INSERT"
+        if policy == "CREATE_NEW_VERSION":
+            to_insert += 1
+        elif ex:
+            if policy == "KEEP_EXISTING":
+                skipped_existing += 1
+                action = "SKIP_EXISTING"
+            elif ex.get("is_manual_edited") == 1 or ex.get("is_released") == 1 or dv_released:
+                protected += 1
+                action = "PROTECTED"
+            else:
+                to_update += 1
+                action = "UPDATE"
+        else:
+            to_insert += 1
+        if len(sample_preview) < 15:
+            sample_preview.append({
+                "measure_date": r["measure_date"], "process": r["process"], "line": r["line"],
+                "shift": r["shift"], "samples": [str(x) for x in eff_samples], "action": action,
+            })
+
+    conn.close()
+    return {
+        "ok": True,
+        "scope_desc": scope_desc,
+        "policy": policy,
+        "data_stage": stage,
+        "to_insert": to_insert,
+        "to_update": to_update,
+        "protected_count": protected,
+        "skipped_existing": skipped_existing,
+        "skipped_ng": skipped_ng,
+        "sample_preview": sample_preview,
+    }
+
+
+@app.post("/api/transfer")
+def transfer_to_customer(req: TransferReq, admin=Depends(require_admin), request: Request = None):
+    """
+    Concurrency-safe, idempotent Transfer Engine from Check -> Independent Monitoring DB.
+    Policies: KEEP_EXISTING | REPLACE_EXISTING | CREATE_NEW_VERSION.
+    Stages: BEFORE | AFTER (independent datasets).
+    """
+    conn = get_conn()
+    policy = _resolve_transfer_policy(req)
+    stage = "AFTER" if (req.data_stage or "BEFORE").upper() == "AFTER" else "BEFORE"
+    idem_key = (req.idempotency_key or "").strip() or f"auto_{uuid.uuid4().hex}"
+
+    # Acquire concurrency lock (PostgreSQL advisory lock or SQLite IMMEDIATE transaction)
+    if conn.is_pg:
+        conn.execute("SELECT pg_advisory_xact_lock(9021042)")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+
+    # Idempotency check
+    prev_batch = conn.execute("SELECT * FROM monitoring_batches WHERE idempotency_key = ?", (idem_key,)).fetchone()
+    if prev_batch:
+        pb = dict(prev_batch)
+        conn.commit()
+        conn.close()
+        return {
+            "ok": True,
+            "idempotent_replay": True,
+            "batch_id": pb["id"],
+            "inserted": pb["inserted_count"],
+            "updated": pb["updated_count"],
+            "skipped_protected": pb["skipped_count"],
+            "skipped_existing": 0,
+            "skipped_ng": 0,
+        }
+
+    try:
+        internal_rows, where_sql, base_params, allowed_pairs, scope_desc = _query_transfer_candidates(conn, req)
+    except HTTPException:
+        conn.close()
+        raise
+
+    proj_id = _get_or_create_project(conn, req.model, req.project_id)
+    now = datetime.now().isoformat(timespec="seconds")
+
+    # Create batch record first
+    conn.execute(
+        """
+        INSERT INTO monitoring_batches (project_id, idempotency_key, policy, scope_json, status, created_by, created_at)
+        VALUES (?, ?, ?, ?, 'PROCESSING', ?, ?)
+        """,
+        (proj_id, idem_key, policy, json.dumps({"scope": scope_desc, "stage": stage, "model": req.model}), admin["email"], now),
+    )
+    batch_row = conn.execute("SELECT id FROM monitoring_batches WHERE idempotency_key = ?", (idem_key,)).fetchone()
+    batch_id = batch_row["id"] if isinstance(batch_row, dict) else batch_row[0]
+
+    # Resolve target dataset version
+    dv = conn.execute(
+        "SELECT * FROM monitoring_dataset_versions WHERE project_id=? AND stage=? ORDER BY version_number DESC LIMIT 1",
+        (proj_id, stage),
+    ).fetchone()
+
+    if policy == "CREATE_NEW_VERSION" or not dv:
+        next_ver = (int(dict(dv)["version_number"]) + 1) if dv else 1
+        conn.execute(
+            """
+            INSERT INTO monitoring_dataset_versions (project_id, stage, version_number, source_batch_id, status, note, created_by, created_at)
+            VALUES (?, ?, ?, ?, 'DRAFT', ?, ?, ?)
+            """,
+            (proj_id, stage, next_ver, batch_id, f"Transfer ({scope_desc})", admin["email"], now),
+        )
+        dv = conn.execute(
+            "SELECT * FROM monitoring_dataset_versions WHERE project_id=? AND stage=? AND version_number=?",
+            (proj_id, stage, next_ver),
+        ).fetchone()
+    dv = dict(dv)
+    dv_id = dv["id"]
+    dv_released = dv.get("status") == "RELEASED"
+
+    existing_mon = {
+        r["business_key"]: dict(r)
+        for r in conn.execute("SELECT * FROM monitoring_records WHERE dataset_version_id = ?", (dv_id,)).fetchall()
+    }
+
+    # Compatibility sync with legacy customer scope in measurements for BEFORE stage
     existing_cust_rows = [
         dict(r) for r in conn.execute(
-            "SELECT id, source_id, record_key, is_manual_edited FROM measurements WHERE system_scope = 'customer' AND model = ?",
+            "SELECT id, source_id, record_key, is_manual_edited FROM measurements WHERE system_scope = 'customer' AND model = ? AND COALESCE(is_deleted,0)=0",
             (req.model,),
         ).fetchall()
     ]
     existing_by_source = {r["source_id"]: r for r in existing_cust_rows if r.get("source_id") is not None}
     existing_by_rk = {r["record_key"]: r for r in existing_cust_rows if r.get("record_key")}
 
-    now = datetime.now().isoformat(timespec="seconds")
     inserted = 0
     updated = 0
     skipped_protected = 0
@@ -893,68 +1332,122 @@ def transfer_to_customer(req: TransferReq, admin=Depends(require_admin)):
     skipped_ng = 0
 
     for r in internal_rows:
-        if r["status"] == "OK":
-            eff_samples = extract_samples(r, use_after=False)
-        elif r["status"] == "NG" and r.get("is_improved") == 1 and r.get("after_status") == "OK":
-            eff_samples = extract_samples(r, use_after=True)
+        if stage == "AFTER":
+            if r.get("is_improved") == 1 and r.get("after_status") == "OK":
+                eff_samples = extract_samples(r, use_after=True, as_decimal=True)
+            else:
+                skipped_ng += 1
+                continue
         else:
-            skipped_ng += 1
-            continue
+            if r["status"] == "OK":
+                eff_samples = extract_samples(r, use_after=False, as_decimal=True)
+            elif r["status"] == "NG" and r.get("is_improved") == 1 and r.get("after_status") == "OK":
+                eff_samples = extract_samples(r, use_after=True, as_decimal=True)
+            else:
+                skipped_ng += 1
+                continue
 
         if not eff_samples:
             skipped_ng += 1
             continue
 
         s1, s2, s3 = samples_to_legacy(eff_samples)
-        s_json = json.dumps(eff_samples)
-        rk = r.get("record_key") or build_record_key(
+        sj = build_samples_json([str(x) for x in eff_samples])
+        bkey = r.get("record_key") or build_record_key(
             r["measure_date"], r["model"], r["item"], r["process"],
             r["shift"], r["line"], r["time_slot"], r.get("machine") or "", r.get("needle") or ""
         )
 
-        cust = existing_by_source.get(r["id"]) or existing_by_rk.get(rk)
-        if cust:
-            if conflict_mode == "append_only":
+        mon_ex = existing_mon.get(bkey)
+        if mon_ex:
+            if policy == "KEEP_EXISTING":
                 skipped_existing += 1
                 continue
-            if cust.get("is_manual_edited") == 1:
+            if mon_ex.get("is_manual_edited") == 1 or mon_ex.get("is_released") == 1 or dv_released:
                 skipped_protected += 1
                 continue
+            # Save old version into monitoring_record_versions before replacing
+            v_row = conn.execute("SELECT MAX(version_number) AS mv FROM monitoring_record_versions WHERE monitoring_record_id=?", (mon_ex["id"],)).fetchone()
+            next_rv = int((v_row["mv"] if isinstance(v_row, dict) else v_row[0]) or 0) + 1
             conn.execute(
                 """
-                UPDATE measurements
-                SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
-                    machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, source_id=?, record_key=?, status='OK', ng_details=''
+                INSERT INTO monitoring_record_versions
+                (monitoring_record_id, version_number, samples_json, sample_count, status, changed_by, change_reason, changed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (mon_ex["id"], next_rv, mon_ex["samples_json"], mon_ex["sample_count"], mon_ex["status"], admin["email"], f"Replaced by batch #{batch_id}", now),
+            )
+            conn.execute(
+                """
+                UPDATE monitoring_records
+                SET source_record_id=?, samples_json=?, sample_count=?, spl_1=?, spl_2=?, spl_3=?, status='OK', ng_details='', updated_at=?
                 WHERE id=?
                 """,
-                (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
-                 r["machine"], r["needle"], s1, s2, s3, s_json, r["id"], rk, cust["id"]),
+                (r["id"], sj, len(eff_samples), s1, s2, s3, now, mon_ex["id"]),
             )
             updated += 1
         else:
             conn.execute(
                 """
-                INSERT INTO measurements
-                (measure_date, model, item, process, shift, line, time_slot, machine, needle,
-                 spl_1, spl_2, spl_3, samples_json, status, ng_details, system_scope, source_id, record_key, is_manual_edited, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK', '', 'customer', ?, ?, 0, ?, ?)
+                INSERT INTO monitoring_records
+                (dataset_version_id, data_stage, source_system, source_record_id, business_key,
+                 measure_date, model, item, process, shift, line, time_slot, machine, needle,
+                 samples_json, sample_count, spl_1, spl_2, spl_3, status, ng_details,
+                 is_manual_edited, measurement_sequence, is_released, created_by, created_at, updated_at)
+                VALUES (?, ?, 'O-PMS-CHECK', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK', '', 0, 1, 0, ?, ?, ?)
                 """,
-                (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
-                 r["machine"], r["needle"], s1, s2, s3, s_json, r["id"], rk, admin["email"], now),
+                (dv_id, stage, r["id"], bkey, r["measure_date"], r["model"], r["item"], r["process"],
+                 r["shift"], r["line"], r["time_slot"], r.get("machine") or "", r.get("needle") or "",
+                 sj, len(eff_samples), s1, s2, s3, admin["email"], now, now),
             )
             inserted += 1
 
+        # Sync legacy customer scope in measurements for BEFORE stage compatibility
+        if stage == "BEFORE":
+            cust = existing_by_source.get(r["id"]) or existing_by_rk.get(bkey)
+            if cust:
+                if policy != "KEEP_EXISTING" and cust.get("is_manual_edited") != 1:
+                    conn.execute(
+                        """
+                        UPDATE measurements
+                        SET measure_date=?, model=?, item=?, process=?, shift=?, line=?, time_slot=?,
+                            machine=?, needle=?, spl_1=?, spl_2=?, spl_3=?, samples_json=?, sample_count=?, source_id=?, record_key=?, status='OK', ng_details=''
+                        WHERE id=?
+                        """,
+                        (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
+                         r["machine"], r["needle"], s1, s2, s3, sj, len(eff_samples), r["id"], bkey, cust["id"]),
+                    )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO measurements
+                    (measure_date, model, item, process, shift, line, time_slot, machine, needle,
+                     spl_1, spl_2, spl_3, samples_json, sample_count, spec_snapshot_json, snapshot_source, status, ng_details, system_scope, source_id, record_key, is_manual_edited, created_by, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OK', '', 'customer', ?, ?, 0, ?, ?)
+                    """,
+                    (r["measure_date"], r["model"], r["item"], r["process"], r["shift"], r["line"], r["time_slot"],
+                     r["machine"], r["needle"], s1, s2, s3, sj, len(eff_samples), r.get("spec_snapshot_json") or "", r.get("snapshot_source") or "LIVE_SPEC", r["id"], bkey, admin["email"], now),
+                )
+
+    conn.execute(
+        "UPDATE monitoring_batches SET status='COMPLETED', inserted_count=?, updated_count=?, skipped_count=? WHERE id=?",
+        (inserted, updated, skipped_protected + skipped_existing, batch_id),
+    )
     log_audit(
-        conn, admin, "TRANSFER", "CUSTOMER_SYNC",
-        f"{req.model} | {scope_desc} | {conflict_mode}" + (f" | {req.process}" if req.process else ""),
-        "",
-        f"inserted={inserted}, updated={updated}, protected={skipped_protected}, existing={skipped_existing}, skipped_ng={skipped_ng}",
-        f"Transfer Check -> Data Monitoring ({conflict_mode})",
+        conn, admin, "TRANSFER", "MONITORING_BATCH",
+        f"Batch#{batch_id} | {req.model} | {scope_desc} | {policy} | {stage}",
+        "", f"inserted={inserted}, updated={updated}, protected={skipped_protected}, existing={skipped_existing}, skipped_ng={skipped_ng}",
+        f"Transfer Check -> Monitoring DB ({policy})", request,
     )
     conn.commit()
     conn.close()
     return {
         "ok": True,
+        "batch_id": batch_id,
+        "dataset_version_id": dv_id,
+        "dataset_version_number": dv["version_number"],
+        "policy": policy,
+        "data_stage": stage,
         "inserted": inserted,
         "updated": updated,
         "skipped_protected": skipped_protected,
@@ -981,12 +1474,12 @@ def overview_dashboard(
     conn = get_conn()
     if item_group and item_group != "ALL":
         specs = [dict(r) for r in conn.execute(
-            "SELECT * FROM master_specs WHERE model=? AND item_group=? ORDER BY id",
+            "SELECT * FROM master_specs WHERE model=? AND item_group=? AND is_active=1 ORDER BY id",
             (model, item_group),
         ).fetchall()]
     else:
         specs = [dict(r) for r in conn.execute(
-            "SELECT * FROM master_specs WHERE model=? ORDER BY item_group, id",
+            "SELECT * FROM master_specs WHERE model=? AND is_active=1 ORDER BY item_group, id",
             (model,),
         ).fetchall()]
 
@@ -1006,7 +1499,7 @@ def overview_dashboard(
         start_date, end_date = f"{ym}-01", f"{ym}-{last_day:02d}"
 
     rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM measurements WHERE system_scope=? AND model=? AND measure_date >= ? AND measure_date <= ?",
+        "SELECT * FROM measurements WHERE system_scope=? AND model=? AND measure_date >= ? AND measure_date <= ? AND COALESCE(is_deleted,0)=0",
         (scope, model, start_date, end_date),
     ).fetchall()]
     plan_rows = [dict(r) for r in conn.execute(
@@ -1014,7 +1507,7 @@ def overview_dashboard(
         (model, start_date, end_date),
     ).fetchall()]
     internal_check_rows = rows if scope == "internal" else [dict(r) for r in conn.execute(
-        "SELECT * FROM measurements WHERE system_scope='internal' AND model=? AND measure_date >= ? AND measure_date <= ?",
+        "SELECT * FROM measurements WHERE system_scope='internal' AND model=? AND measure_date >= ? AND measure_date <= ? AND COALESCE(is_deleted,0)=0",
         (model, start_date, end_date),
     ).fetchall()]
     conn.close()
@@ -1238,15 +1731,15 @@ def dashboard_stats(
         (model, sp["item"], process),
     ).fetchall()]
     all_proc_rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=? AND item=? AND process=?",
+        "SELECT * FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND model=? AND item=? AND process=? AND COALESCE(is_deleted,0)=0",
         (scope, month, model, sp["item"], process),
     ).fetchall()]
     ng_total = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND status='NG'",
+        "SELECT COUNT(*) AS cnt FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND status='NG' AND COALESCE(is_deleted,0)=0",
         (scope, month),
     ).fetchone()["cnt"]
     warn_total = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND status='WARNING'",
+        "SELECT COUNT(*) AS cnt FROM measurements WHERE system_scope=? AND substr(measure_date, 1, 7)=? AND status='WARNING' AND COALESCE(is_deleted,0)=0",
         (scope, month),
     ).fetchone()["cnt"]
     conn.close()
@@ -1447,7 +1940,13 @@ def get_checklist(
                                         plan_details.append({"line": ln, "shift": sh, "status": "MATCH", "actual": len(slot_meas), "note": pl.get("note") or ""})
                             elif slot_meas:
                                 has_unplanned = True
-                                plan_details.append({"line": ln, "shift": sh, "status": "UNPLANNED_CHECK", "actual": len(slot_meas), "note": "Check ngoài kế hoạch (Plan nghỉ/chưa lập)"})
+                                is_explicit_off = bool(pl and (pl.get("plan_type") == "PLANNED_OFF" or pl.get("is_active") == 0))
+                                plan_details.append({
+                                    "line": ln, "shift": sh, "status": "UNPLANNED_CHECK",
+                                    "alert_code": "CHECK_ON_PLANNED_OFF" if is_explicit_off else "UNPLANNED_CHECK",
+                                    "actual": len(slot_meas),
+                                    "note": "CHECK_ON_PLANNED_OFF: Có dữ liệu đo vào ngày Plan ghi nghỉ!" if is_explicit_off else "Check ngoài kế hoạch (chưa lập Plan)",
+                                })
 
                     if has_missing:
                         c_state = "MISSING_DATA"
@@ -1545,6 +2044,9 @@ def _upsert_plan_rows(conn, rows: List[dict], user_email: str) -> int:
         shift = r["shift"].strip()
         mc = (r.get("machine") or "ALL").strip() or "ALL"
         is_act = 1 if int(r.get("is_active", 1)) != 0 else 0
+        plan_type = r.get("plan_type") or ("PLANNED_WORK" if is_act == 1 else "PLANNED_OFF")
+        if plan_type == "PLANNED_OFF":
+            is_act = 0
         note = (r.get("note") or "").strip()
 
         existing = conn.execute(
@@ -1553,16 +2055,16 @@ def _upsert_plan_rows(conn, rows: List[dict], user_email: str) -> int:
         ).fetchone()
         if existing:
             conn.execute(
-                "UPDATE production_plans SET item=?, is_active=?, note=?, updated_by=?, updated_at=? WHERE id=?",
-                (item, is_act, note, user_email, now, existing["id"]),
+                "UPDATE production_plans SET item=?, is_active=?, plan_type=?, note=?, updated_by=?, updated_at=? WHERE id=?",
+                (item, is_act, plan_type, note, user_email, now, existing["id"]),
             )
         else:
             conn.execute(
                 """
-                INSERT INTO production_plans (plan_date, model, item, process, line, shift, machine, is_active, note, updated_by, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO production_plans (plan_date, model, item, process, line, shift, machine, is_active, plan_type, note, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (p_date, model, item, proc, line, shift, mc, is_act, note, user_email, now),
+                (p_date, model, item, proc, line, shift, mc, is_act, plan_type, note, user_email, now),
             )
         saved += 1
     return saved

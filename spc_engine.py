@@ -1,120 +1,184 @@
 import json
 import math
-from typing import List, Optional, Dict, Any, Tuple
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import List, Optional, Dict, Any, Tuple, Union
 
 
-def _row_samples(r: Dict[str, Any]) -> List[float]:
-    raw = r.get("samples_json")
+def to_decimal(val: Any) -> Optional[Decimal]:
+    if val is None or val == "":
+        return None
+    try:
+        d = Decimal(str(val).strip())
+        if not d.is_finite():
+            return None
+        return d
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def parse_decimal_samples(raw_samples: List[Any]) -> Tuple[List[Decimal], List[str]]:
+    """
+    Validate and convert 1..20 sample values to Python Decimal and exact string representations.
+    Raises ValueError on invalid/non-finite values or out-of-range count.
+    """
+    if not raw_samples or not isinstance(raw_samples, list):
+        raise ValueError("Danh sách mẫu đo không được trống.")
+    dec_list: List[Decimal] = []
+    str_list: List[str] = []
+    for idx, v in enumerate(raw_samples, start=1):
+        if v is None or str(v).strip() == "":
+            raise ValueError(f"Mẫu SPL #{idx} bị trống.")
+        d = to_decimal(v)
+        if d is None:
+            raise ValueError(f"Mẫu SPL #{idx} ('{v}') không phải số thập phân hợp lệ.")
+        dec_list.append(d)
+        str_list.append(str(v).strip() if isinstance(v, str) else format(d, "f"))
+    if len(dec_list) < 1 or len(dec_list) > 20:
+        raise ValueError(f"Số lượng mẫu ({len(dec_list)}) phải nằm trong khoảng 1..20.")
+    return dec_list, str_list
+
+
+def build_samples_json(str_list: List[str]) -> str:
+    return json.dumps({"samples": str_list, "sample_count": len(str_list)}, ensure_ascii=False)
+
+
+def _row_samples(r: Dict[str, Any], use_after: bool = False) -> List[Decimal]:
+    json_col = "after_samples_json" if use_after else "samples_json"
+    legacy_cols = ("after_spl_1", "after_spl_2", "after_spl_3") if use_after else ("spl_1", "spl_2", "spl_3")
+    raw = r.get(json_col)
     if raw:
         try:
-            arr = json.loads(raw) if isinstance(raw, str) else raw
-            if isinstance(arr, list):
-                return [float(x) for x in arr if x is not None]
+            obj = json.loads(raw) if isinstance(raw, str) else raw
+            arr = obj.get("samples", []) if isinstance(obj, dict) else (obj if isinstance(obj, list) else [])
+            out = [d for d in (to_decimal(x) for x in arr) if d is not None]
+            if out:
+                return out
         except Exception:
             pass
-    return [float(r[k]) for k in ("spl_1", "spl_2", "spl_3") if r.get(k) is not None]
+    return [d for d in (to_decimal(r.get(k)) for k in legacy_cols) if d is not None]
 
 
 def evaluate_ok_ng(
-    values: List[Optional[float]],
+    values: List[Any],
     spec_type: str,
-    usl: Optional[float],
-    lsl: float,
-    ucl: Optional[float] = None,
-    lcl: Optional[float] = None,
+    usl: Optional[Union[float, Decimal, str]],
+    lsl: Union[float, Decimal, str],
+    ucl: Optional[Union[float, Decimal, str]] = None,
+    lcl: Optional[Union[float, Decimal, str]] = None,
 ) -> Tuple[str, str]:
     """
-    Evaluate sample values against Spec (USL/LSL) and Control Limits (UCL/LCL).
+    Evaluate sample values against Spec (USL/LSL) and Control Limits (UCL/LCL) using Decimal arithmetic.
     Returns (status: 'OK'|'WARNING'|'NG', details: str)
     """
+    d_usl = to_decimal(usl)
+    d_lsl = to_decimal(lsl)
+    d_ucl = to_decimal(ucl)
+    d_lcl = to_decimal(lcl)
+
     ng_items = []
     warn_items = []
-    for idx, val in enumerate(values, start=1):
+    for idx, raw_v in enumerate(values, start=1):
+        val = to_decimal(raw_v)
         if val is None:
             continue
-        if val < lsl:
-            ng_items.append(f"SPL#{idx}={val} < LSL({lsl})")
-        elif spec_type == "2-sided" and usl is not None and val > usl:
-            ng_items.append(f"SPL#{idx}={val} > USL({usl})")
-        elif lcl is not None and val < lcl:
-            warn_items.append(f"SPL#{idx}={val} < LCL({lcl})")
-        elif spec_type == "2-sided" and ucl is not None and val > ucl:
-            warn_items.append(f"SPL#{idx}={val} > UCL({ucl})")
+        if d_lsl is not None and val < d_lsl:
+            ng_items.append(f"SPL#{idx}={val} < LSL({d_lsl})")
+        elif spec_type == "2-sided" and d_usl is not None and val > d_usl:
+            ng_items.append(f"SPL#{idx}={val} > USL({d_usl})")
+        elif d_lcl is not None and val < d_lcl:
+            warn_items.append(f"SPL#{idx}={val} < LCL({d_lcl})")
+        elif spec_type == "2-sided" and d_ucl is not None and val > d_ucl:
+            warn_items.append(f"SPL#{idx}={val} > UCL({d_ucl})")
 
     if ng_items:
-        all_msg = ng_items + warn_items
-        return "NG", "; ".join(all_msg)
+        return "NG", "; ".join(ng_items + warn_items)
     if warn_items:
         return "WARNING", "; ".join(warn_items)
     return "OK", ""
 
 
-def calc_sample_stdev(vals: List[float]) -> Optional[float]:
-    n = len(vals)
+def calc_sample_stdev(vals: List[Union[float, Decimal]]) -> Optional[Decimal]:
+    d_vals = [v if isinstance(v, Decimal) else to_decimal(v) for v in vals]
+    d_vals = [v for v in d_vals if v is not None]
+    n = len(d_vals)
     if n < 2:
         return None
-    mean = sum(vals) / n
-    var = sum((x - mean) ** 2 for x in vals) / (n - 1)
-    return math.sqrt(var)
+    mean = sum(d_vals) / Decimal(n)
+    var = sum((x - mean) ** 2 for x in d_vals) / Decimal(n - 1)
+    return var.sqrt()
 
 
 def calc_cpk_imr(
-    vals: List[float],
+    vals: List[Union[float, Decimal]],
     spec_type: str,
-    usl: Optional[float],
-    lsl: float,
+    usl: Optional[Union[float, Decimal, str]],
+    lsl: Union[float, Decimal, str],
 ) -> Optional[float]:
     """
-    Calculate Cpk using Individual-Moving Range (I-MR) method with d2 = 1.128,
-    matching the PQC Excel monitoring sheets.
-    - 2-sided: requires n > 5 (as in Bond Auto formula), min((USL-mean)/(3*sigma_mr), (mean-LSL)/(3*sigma_mr))
-    - 1-sided: requires n >= 2 (or n > 5; using n >= 2 with sigma_mr > 0), (mean-LSL)/(3*sigma_mr)
+    Calculate Cpk using Individual-Moving Range (I-MR) method with d2 = 1.128 using Decimal precision.
     """
-    n = len(vals)
+    d_vals = [v if isinstance(v, Decimal) else to_decimal(v) for v in vals]
+    d_vals = [v for v in d_vals if v is not None]
+    n = len(d_vals)
     if spec_type == "2-sided" and n <= 5:
         return None
     if n < 2:
         return None
 
-    mean = sum(vals) / n
-    mrs = [abs(vals[i] - vals[i - 1]) for i in range(1, n)]
-    if not mrs:
-        return None
-    mr_bar = sum(mrs) / len(mrs)
-    sigma_mr = mr_bar / 1.128
-    if sigma_mr <= 1e-12:
+    d_usl = to_decimal(usl)
+    d_lsl = to_decimal(lsl)
+    if d_lsl is None:
         return None
 
-    cpl = (mean - lsl) / (3.0 * sigma_mr)
-    if spec_type == "2-sided" and usl is not None:
-        cpu = (usl - mean) / (3.0 * sigma_mr)
-        return round(min(cpu, cpl), 2)
-    return round(cpl, 2)
+    mean = sum(d_vals) / Decimal(n)
+    mrs = [abs(d_vals[i] - d_vals[i - 1]) for i in range(1, n)]
+    if not mrs:
+        return None
+    mr_bar = sum(mrs) / Decimal(len(mrs))
+    sigma_mr = mr_bar / Decimal("1.128")
+    if sigma_mr <= Decimal("1e-12"):
+        return None
+
+    cpl = (mean - d_lsl) / (Decimal("3.0") * sigma_mr)
+    if spec_type == "2-sided" and d_usl is not None:
+        cpu = (d_usl - mean) / (Decimal("3.0") * sigma_mr)
+        res = min(cpu, cpl)
+    else:
+        res = cpl
+    return float(res.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _q4(d: Optional[Decimal]) -> Optional[float]:
+    if d is None:
+        return None
+    return float(d.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
 
 
 def compute_daily_and_monthly_stats(
-    day_values: Dict[int, List[float]],
+    day_values: Dict[int, List[Union[float, Decimal]]],
     days_in_month: int,
     spec_type: str,
-    usl: Optional[float],
-    lsl: float,
+    usl: Optional[Union[float, Decimal]],
+    lsl: Union[float, Decimal],
 ) -> Dict[str, Any]:
     """
-    Given {day_int: [float, ...]}, return daily stats & monthly summary.
+    Given {day_int: [Decimal/float, ...]}, return daily stats & monthly summary using Decimal arithmetic.
     """
     daily = {}
-    all_vals = []
+    all_vals: List[Decimal] = []
     daily_cpks = []
 
     for d in range(1, days_in_month + 1):
-        vals = day_values.get(d, [])
+        raw_vals = day_values.get(d, [])
+        vals = [v if isinstance(v, Decimal) else to_decimal(v) for v in raw_vals]
+        vals = [v for v in vals if v is not None]
         if vals:
             all_vals.extend(vals)
-            d_min = round(min(vals), 4)
-            d_max = round(max(vals), 4)
-            d_mean = round(sum(vals) / len(vals), 4)
+            d_min = _q4(min(vals))
+            d_max = _q4(max(vals))
+            d_mean = _q4(sum(vals) / Decimal(len(vals)))
             d_sd = calc_sample_stdev(vals)
-            d_sd_r = round(d_sd, 4) if d_sd is not None else None
+            d_sd_r = _q4(d_sd)
             d_cpk = calc_cpk_imr(vals, spec_type, usl, lsl)
             if d_cpk is not None:
                 daily_cpks.append(d_cpk)
@@ -129,11 +193,11 @@ def compute_daily_and_monthly_stats(
         else:
             daily[d] = {"min": None, "max": None, "mean": None, "stdev": None, "cpk": None, "count": 0}
 
-    m_min = round(min(all_vals), 4) if all_vals else None
-    m_max = round(max(all_vals), 4) if all_vals else None
-    m_mean = round(sum(all_vals) / len(all_vals), 4) if all_vals else None
+    m_min = _q4(min(all_vals)) if all_vals else None
+    m_max = _q4(max(all_vals)) if all_vals else None
+    m_mean = _q4(sum(all_vals) / Decimal(len(all_vals))) if all_vals else None
     m_sd = calc_sample_stdev(all_vals)
-    m_sd_r = round(m_sd, 4) if m_sd is not None else None
+    m_sd_r = _q4(m_sd)
     m_cpk = round(sum(daily_cpks) / len(daily_cpks), 2) if daily_cpks else None
 
     return {
@@ -150,27 +214,29 @@ def compute_daily_and_monthly_stats(
 
 
 def compute_histogram(
-    vals: List[float],
+    vals: List[Union[float, Decimal]],
     bins: int = 12,
 ) -> Dict[str, Any]:
-    """Compute frequency histogram bins for a list of sample measurements."""
-    if not vals:
+    """Compute frequency histogram bins for a list of sample measurements using Decimal."""
+    d_vals = [v if isinstance(v, Decimal) else to_decimal(v) for v in vals]
+    d_vals = [v for v in d_vals if v is not None]
+    if not d_vals:
         return {"labels": [], "counts": [], "edges": [], "mean": None, "stdev": None}
-    vmin, vmax = min(vals), max(vals)
-    mean = round(sum(vals) / len(vals), 4)
-    sd = calc_sample_stdev(vals)
-    if vmax - vmin < 1e-9:
-        return {"labels": [f"{vmin:.3f}"], "counts": [len(vals)], "edges": [vmin, vmax], "mean": mean, "stdev": round(sd, 4) if sd else 0.0}
-    step = (vmax - vmin) / bins
+    vmin, vmax = min(d_vals), max(d_vals)
+    mean = _q4(sum(d_vals) / Decimal(len(d_vals)))
+    sd = calc_sample_stdev(d_vals)
+    if vmax - vmin < Decimal("1e-9"):
+        return {"labels": [f"{float(vmin):.3f}"], "counts": [len(d_vals)], "edges": [float(vmin), float(vmax)], "mean": mean, "stdev": _q4(sd) if sd else 0.0}
+    step = (vmax - vmin) / Decimal(bins)
     counts = [0] * bins
-    for v in vals:
+    for v in d_vals:
         idx = int((v - vmin) / step)
         if idx >= bins:
             idx = bins - 1
         counts[idx] += 1
-    edges = [round(vmin + i * step, 4) for i in range(bins + 1)]
+    edges = [_q4(vmin + Decimal(i) * step) for i in range(bins + 1)]
     labels = [f"{(edges[i] + edges[i + 1]) / 2:.3f}" for i in range(bins)]
-    return {"labels": labels, "counts": counts, "edges": edges, "mean": mean, "stdev": round(sd, 4) if sd else None}
+    return {"labels": labels, "counts": counts, "edges": edges, "mean": mean, "stdev": _q4(sd)}
 
 
 def _detect_trend_run(daily_means: List[float], cl: Optional[float]) -> Tuple[bool, bool]:
@@ -248,14 +314,14 @@ def generate_spc_insights(
     if selected_spec and selected_rows:
         vals = [v for r in selected_rows for v in _row_samples(r)]
         if vals:
-            mean = sum(vals) / len(vals)
-            usl, lsl = selected_spec.get("usl"), selected_spec.get("lsl")
-            cl = selected_spec.get("cl")
+            mean = sum(vals) / Decimal(len(vals))
+            usl, lsl = to_decimal(selected_spec.get("usl")), to_decimal(selected_spec.get("lsl"))
+            cl = to_decimal(selected_spec.get("cl") or selected_spec.get("nominal_value"))
             if selected_spec["spec_type"] == "2-sided" and usl is not None and lsl is not None:
-                center = cl if cl is not None else (usl + lsl) / 2.0
-                half_tol = (usl - lsl) / 2.0
+                center = cl if cl is not None else (usl + lsl) / Decimal("2.0")
+                half_tol = (usl - lsl) / Decimal("2.0")
                 if half_tol > 0:
-                    offset_pct = ((mean - center) / half_tol) * 100.0
+                    offset_pct = float(((mean - center) / half_tol) * Decimal("100.0"))
                     if abs(offset_pct) >= 25.0:
                         side = "USL" if offset_pct > 0 else "LSL"
                         insights.append({
@@ -273,7 +339,7 @@ def generate_spc_insights(
             r_vals = _row_samples(r)
             if r_vals:
                 by_day.setdefault(r["measure_date"], []).extend(r_vals)
-        daily_means = [sum(by_day[d]) / len(by_day[d]) for d in sorted(by_day.keys())]
+        daily_means = [float(sum(by_day[d]) / Decimal(len(by_day[d]))) for d in sorted(by_day.keys())]
         has_trend, has_shift = _detect_trend_run(daily_means, selected_spec.get("cl"))
         if has_trend:
             insights.append({

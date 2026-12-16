@@ -685,25 +685,36 @@
         </div>
 
         <div>
-          <label class="font-medium text-slate-600 block mb-1.5">Chế độ xử lý dữ liệu đã tồn tại bên Data Monitoring</label>
+          <label class="font-medium text-slate-600">Giai đoạn dữ liệu (Data Stage)</label>
+          <select id="tr-stage" class="w-full mt-1 px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white">
+            <option value="BEFORE">BEFORE (Dữ liệu Check đạt OK / After OK)</option>
+            <option value="AFTER">AFTER (Chỉ dữ liệu đã xử lý NG -> After OK)</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="font-medium text-slate-600 block mb-1.5">Chính sách xử lý dữ liệu (Transfer Policy)</label>
           <div class="space-y-1.5">
             <label class="flex items-start gap-2 p-2.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 cursor-pointer">
-              <input type="radio" name="tr-conflict" value="append_only" class="mt-0.5 text-[#4F46E5]" />
-              <div><div class="font-semibold text-slate-800">Chỉ bổ sung dữ liệu mới (Append Only)</div><div class="text-[11px] text-slate-500">Giữ nguyên các dòng đã có, chỉ thêm những ngày/dòng chưa có bên Data Monitoring.</div></div>
+              <input type="radio" name="tr-conflict" value="KEEP_EXISTING" class="mt-0.5 text-[#4F46E5]" />
+              <div><div class="font-semibold text-slate-800">KEEP_EXISTING (Chỉ bổ sung mới)</div><div class="text-[11px] text-slate-500">Giữ nguyên các dòng đã có, chỉ thêm những ngày/dòng chưa có.</div></div>
             </label>
             <label class="flex items-start gap-2 p-2.5 rounded-xl border border-indigo-200 bg-[#EEF2FF]/40 cursor-pointer">
-              <input type="radio" name="tr-conflict" value="smart_sync" checked class="mt-0.5 text-[#4F46E5]" />
-              <div><div class="font-semibold text-[#4F46E5]">Cập nhật thông minh (Smart Sync — Mặc định)</div><div class="text-[11px] text-slate-500">Thêm mới & cập nhật dòng chưa sửa tay; tuyệt đối giữ nguyên dòng đã sửa tay (Protected).</div></div>
+              <input type="radio" name="tr-conflict" value="REPLACE_EXISTING" checked class="mt-0.5 text-[#4F46E5]" />
+              <div><div class="font-semibold text-[#4F46E5]">REPLACE_EXISTING (Cập nhật thông minh — Mặc định)</div><div class="text-[11px] text-slate-500">Lưu phiên bản cũ, cập nhật dòng chưa khóa; cấm ghi đè dòng sửa tay / đã Release.</div></div>
             </label>
             <label class="flex items-start gap-2 p-2.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 cursor-pointer">
-              <input type="radio" name="tr-conflict" value="overwrite_unlocked" class="mt-0.5 text-[#4F46E5]" />
-              <div><div class="font-semibold text-slate-800">Ghi đè lại theo phạm vi chọn (Overwrite Unlocked)</div><div class="text-[11px] text-slate-500">Làm mới dữ liệu trong phạm vi chọn nhưng vẫn khóa bảo vệ 100% dòng đã sửa tay.</div></div>
+              <input type="radio" name="tr-conflict" value="CREATE_NEW_VERSION" class="mt-0.5 text-[#4F46E5]" />
+              <div><div class="font-semibold text-slate-800">CREATE_NEW_VERSION (Tạo Dataset Version mới)</div><div class="text-[11px] text-slate-500">Sinh 1 Dataset Version mới độc lập cho lần Transfer này.</div></div>
             </label>
           </div>
         </div>
 
+        <div id="tr-preview-box" class="hidden p-3 rounded-xl bg-slate-50 border border-[#E2E8F0] space-y-1.5 text-[11px]"></div>
+
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" onclick="closeTransferModal()" class="px-4 py-2 bg-slate-100 rounded-xl">Cancel</button>
+          <button type="button" onclick="previewTransfer()" class="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-semibold">Preview</button>
           <button type="submit" class="px-4 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white rounded-xl font-semibold" data-i18n="btn_run_transfer">Run Transfer</button>
         </div>
       </form>
@@ -785,7 +796,7 @@
         <div><label>Name</label><input id="u-name" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div><label>Email</label><input id="u-email" type="email" required class="w-full mt-1 px-2.5 py-1.5 border rounded-xl" /></div>
         <div class="grid grid-cols-2 gap-2">
-          <div><label>Role</label><select id="u-role" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"><option value="operator">operator</option><option value="admin">admin</option></select></div>
+          <div><label>Role</label><select id="u-role" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"><option value="pqc_operator">PQC Operator</option><option value="qa_manager">QA Manager</option><option value="customer_viewer">Customer Viewer</option><option value="admin">Admin</option></select></div>
           <div><label>Status</label><select id="u-active" class="w-full mt-1 px-2.5 py-1.5 border rounded-xl"><option value="1">Active</option><option value="0">Locked</option></select></div>
         </div>
         <div class="grid grid-cols-2 gap-2">
@@ -1749,27 +1760,42 @@ function openTransferModal() {
   document.getElementById("transfer-modal").classList.remove("hidden");
 }
 function closeTransferModal() { document.getElementById("transfer-modal").classList.add("hidden"); }
-async function executeTransfer(e) {
-  e.preventDefault();
+function buildTransferPayload(idemKey = null) {
   const scopeMode = document.getElementById("tr-scope-mode").value;
   const procVal = document.getElementById("tr-process").value;
   const [item, process] = procVal ? procVal.split("|||") : [null, null];
-  const conflictMode = document.querySelector('input[name="tr-conflict"]:checked')?.value || "smart_sync";
+  const policy = document.querySelector('input[name="tr-conflict"]:checked')?.value || "REPLACE_EXISTING";
+  return {
+    scope_mode: scopeMode,
+    month: document.getElementById("tr-month").value,
+    target_date: document.getElementById("tr-date").value,
+    start_date: document.getElementById("tr-start-date").value,
+    end_date: document.getElementById("tr-end-date").value,
+    model: document.getElementById("tr-model").value,
+    item_group: document.getElementById("tr-group").value,
+    item,
+    process,
+    policy,
+    data_stage: document.getElementById("tr-stage").value,
+    idempotency_key: idemKey,
+  };
+}
+async function previewTransfer() {
   try {
-    const res = await api("/api/transfer", { method: "POST", body: JSON.stringify({
-      scope_mode: scopeMode,
-      month: document.getElementById("tr-month").value,
-      target_date: document.getElementById("tr-date").value,
-      start_date: document.getElementById("tr-start-date").value,
-      end_date: document.getElementById("tr-end-date").value,
-      model: document.getElementById("tr-model").value,
-      item_group: document.getElementById("tr-group").value,
-      item,
-      process,
-      conflict_mode: conflictMode,
-    })});
+    const res = await api("/api/transfer/preview", { method: "POST", body: JSON.stringify(buildTransferPayload()) });
+    const box = document.getElementById("tr-preview-box");
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="font-bold text-slate-800">Preview (${res.scope_desc} | ${res.policy} | ${res.data_stage}):</div>
+      <div>+ Sẽ thêm mới: <b>${res.to_insert}</b> | Cập nhật: <b>${res.to_update}</b> | Bảo vệ (Sửa tay/Released): <b>${res.protected_count}</b> | Giữ nguyên: <b>${res.skipped_existing}</b> | Bỏ qua NG: <b>${res.skipped_ng}</b></div>`;
+  } catch (err) { alert(err.message); }
+}
+async function executeTransfer(e) {
+  e.preventDefault();
+  const idemKey = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    const res = await api("/api/transfer", { method: "POST", body: JSON.stringify(buildTransferPayload(idemKey)) });
     closeTransferModal();
-    alert(`Transfer hoàn tất!\n+ Thêm mới: ${res.inserted}\n+ Cập nhật: ${res.updated}\n+ Đã sửa tay (Khóa bảo vệ): ${res.skipped_protected}\n+ Giữ nguyên (Append Only): ${res.skipped_existing}\n+ Bỏ qua NG: ${res.skipped_ng}`);
+    alert(`Transfer hoàn tất (Batch #${res.batch_id}, Dataset v${res.dataset_version_number})!\n+ Thêm mới: ${res.inserted}\n+ Cập nhật: ${res.updated}\n+ Bảo vệ (Sửa tay/Released): ${res.skipped_protected}\n+ Giữ nguyên: ${res.skipped_existing}\n+ Bỏ qua NG: ${res.skipped_ng}`);
     if (currentScope === "customer") {
       if (!document.getElementById("tab-overview").classList.contains("hidden")) loadOverview();
       if (!document.getElementById("tab-daily").classList.contains("hidden")) loadDashboard();
