@@ -537,7 +537,7 @@
             <div class="p-4 border-b border-slate-200 flex justify-between items-center"><div><h3 class="font-bold text-sm">Preview Import</h3><p id="import-summary-lbl" class="text-xs text-slate-500"></p></div><button id="btn-confirm-import" onclick="confirmImport()" class="px-4 py-2 bg-[#10B981] text-white text-xs font-semibold rounded-xl" data-i18n="btn_confirm_import">Xác nhận Lưu</button></div>
             <div id="import-errors-box" class="hidden p-3 bg-[#FFF1F2] text-[#F43F5E] border-b border-rose-200 text-xs font-medium"></div>
             <div id="import-ng-info-box" class="hidden p-3 bg-[#FFFBEB] text-[#B45309] border-b border-amber-200 text-xs font-medium"></div>
-            <div class="overflow-x-auto max-h-96"><table class="w-full text-xs text-left"><thead class="bg-slate-50"><tr><th class="p-2">#</th><th class="p-2">Date</th><th class="p-2">Process</th><th class="p-2">Line / MC</th><th class="p-2">SPL #1</th><th class="p-2">SPL #2</th><th class="p-2">SPL #3</th><th class="p-2">Status</th><th class="p-2">Details</th></tr></thead><tbody id="import-preview-tbody" class="divide-y"></tbody></table></div>
+            <div class="overflow-x-auto max-h-96"><table class="w-full text-xs text-left"><thead class="bg-slate-50"><tr><th class="p-2">Model</th><th class="p-2">Line</th><th class="p-2">Date</th><th class="p-2">Shift</th><th class="p-2">Time</th><th class="p-2">Stage</th><th class="p-2">Process</th><th class="p-2">Machine</th><th class="p-2">Needle</th><th class="p-2">SPL #1</th><th class="p-2">SPL #2</th><th class="p-2">SPL #3</th><th class="p-2">Status</th><th class="p-2">Details</th></tr></thead><tbody id="import-preview-tbody" class="divide-y"></tbody></table></div>
           </div>
         </section>
 
@@ -2233,7 +2233,7 @@ async function previewImport() {
   previewRowsCache = data.rows || [];
   document.getElementById("import-preview-box").classList.remove("hidden");
   const errs = data.data_validation_errors || data.errors || [];
-  const csExtra = mode === "checksheet" ? ` | Before: ${previewRowsCache.length} | After: ${data.after_count || 0} | Sheets: ${(data.sheets_scanned || []).length}` : "";
+  const csExtra = mode === "checksheet" ? ` | Before: ${data.before_count || 0} | After: ${data.after_count || 0} | Sheets: ${(data.sheets_scanned || []).join(", ")}` : "";
   document.getElementById("import-summary-lbl").textContent = `Valid Rows: ${previewRowsCache.length} | QUALITY NG: ${data.ng_count || 0} | DATA ERRORS: ${errs.length}${csExtra}`;
   const errBox = document.getElementById("import-errors-box");
   if (errs.length) {
@@ -2250,8 +2250,9 @@ async function previewImport() {
   document.getElementById("import-preview-tbody").innerHTML = previewRowsCache.slice(0, 300).map(r => {
     const sArr = (r.samples && r.samples.length) ? r.samples : [r.spl_1, r.spl_2, r.spl_3].filter(v => v !== null && v !== undefined);
     const s3 = sArr.length > 3 ? `${sArr[2] ?? ''} <span class="text-[10px] text-indigo-600 font-semibold">(+${sArr.length - 3})</span>` : (sArr[2] ?? '');
-    const stgBadge = r.data_stage ? `<span class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${r.data_stage === 'AFTER' ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}">${r.data_stage}</span>` : "";
-    return `<tr><td class="p-2">${r.row_num}</td><td class="p-2">${r.measure_date}</td><td class="p-2">${r.process} (${r.item})${stgBadge}</td><td class="p-2">${r.line} / ${r.machine || '-'}</td><td class="p-2">${sArr[0] ?? ''}</td><td class="p-2">${sArr[1] ?? ''}</td><td class="p-2">${s3}</td><td class="p-2">${statusBadge(r.status)}</td><td class="p-2 text-[#F43F5E]">${r.ng_details || ''}</td></tr>`;
+    const stg = r.data_stage || "BEFORE";
+    const stgBadge = `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold ${stg === 'AFTER' ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}">${stg === 'AFTER' ? 'Sau ĐC (AFTER)' : 'Ban đầu (BEFORE)'}</span>`;
+    return `<tr><td class="p-2 font-medium">${r.model || '-'}</td><td class="p-2">${r.line || '-'}</td><td class="p-2 whitespace-nowrap">${r.measure_date}</td><td class="p-2">${r.shift || '-'}</td><td class="p-2">${r.time_slot || '-'}</td><td class="p-2 whitespace-nowrap">${stgBadge}</td><td class="p-2">${r.process}</td><td class="p-2">${r.machine || '-'}</td><td class="p-2">${r.needle || '-'}</td><td class="p-2 font-mono">${sArr[0] ?? ''}</td><td class="p-2 font-mono">${sArr[1] ?? ''}</td><td class="p-2 font-mono">${s3}</td><td class="p-2">${statusBadge(r.status)}</td><td class="p-2 text-[#F43F5E]">${r.ng_details || ''}</td></tr>`;
   }).join("");
 }
 async function confirmImport() {
@@ -2264,7 +2265,7 @@ async function confirmImport() {
         file_name: fi.files[0]?.name || "checksheet.xlsx",
         rows: previewRowsCache,
       })});
-      alert(`Import Checksheet thành công!\n+ Đã lưu: ${res.inserted} dòng (Before & After đồng bộ)\n+ NG: ${res.ng_count}`);
+      alert(`Import Checksheet thành công!\n+ Đã lưu: ${res.inserted} dòng (Before)\n+ Cập nhật After: ${res.updated_after || 0}\n+ NG: ${res.ng_count}`);
     } else if (currentScope === "customer") {
       const fi = document.getElementById("import-file-input");
       const res = await api("/api/monitoring/import/commit", { method: "POST", body: JSON.stringify({

@@ -955,6 +955,7 @@ def confirm_import(req: ImportConfirmReq, scope: str = Query("internal"), user=D
 async def preview_checksheet_import(
     file: UploadFile = File(...),
     custom_proc_map: Optional[str] = Form(None),
+    default_date: Optional[str] = Form(None),
     user=Depends(get_current_user),
 ):
     content = await file.read()
@@ -963,7 +964,7 @@ async def preview_checksheet_import(
     specs = [dict(r) for r in conn.execute("SELECT * FROM master_specs WHERE is_active = 1").fetchall()]
     conn.close()
     spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
-    return parse_checksheet_excel(content, spec_map, cmap)
+    return parse_checksheet_excel(content, spec_map, cmap, file_name=file.filename or "", default_date=default_date or "")
 
 
 class ChecksheetRowReq(BaseModel):
@@ -976,6 +977,7 @@ class ChecksheetRowReq(BaseModel):
     time_slot: str
     machine: str = "MC1"
     needle: str = "#1"
+    data_stage: str = "BEFORE"
     samples: List[Any]
     after_samples: Optional[List[Any]] = None
 
@@ -993,41 +995,84 @@ def commit_checksheet_import(req: ChecksheetCommitReq, scope: str = Query("inter
     hist_rows = [dict(r) for r in conn.execute("SELECT * FROM spec_history").fetchall()]
     ctrl_rows = [dict(r) for r in conn.execute("SELECT * FROM control_limit_history WHERE approval_status='APPROVED'").fetchall()]
     spec_map = {(s["model"], s["item"], s["process"]): s for s in specs}
+    spec_fallback = {(s["item"], s["process"]): s for s in specs}
     now = datetime.now().isoformat(timespec="seconds")
     inserted = 0
+    updated_after = 0
     ng_count = 0
 
+    # Group BEFORE & AFTER rows by business key so they merge cleanly into one measurement record
+    grouped = {}
     for row in req.rows:
-        base_sp = spec_map.get((row.model, row.item, row.process))
+        rk = build_record_key(row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot, row.machine, row.needle)
+        if rk not in grouped:
+            grouped[rk] = {"meta": row, "before": None, "after": None}
+        stg = (row.data_stage or "BEFORE").upper()
+        if stg == "AFTER":
+            grouped[rk]["after"] = row.samples
+        else:
+            grouped[rk]["before"] = row.samples
+            if row.after_samples:
+                grouped[rk]["after"] = row.after_samples
+
+    for rk, grp in grouped.items():
+        row = grp["meta"]
+        base_sp = spec_map.get((row.model, row.item, row.process)) or spec_fallback.get((row.item, row.process))
         if not base_sp:
             continue
         sp = get_effective_spec(hist_rows, base_sp, row.measure_date)
         ctrl = get_effective_control_limit(ctrl_rows, row.model, row.item, row.process, row.line, row.machine, row.shift, row.measure_date)
-        dec_samples, str_samples = parse_decimal_samples(row.samples)
         eff_ucl = ctrl["ucl"] if ctrl else sp.get("ucl")
         eff_lcl = ctrl["lcl"] if ctrl else sp.get("lcl")
-        status, ng_details = evaluate_ok_ng(
-            dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl,
-            expected_sample_count=int(base_sp.get("sample_count") or 3),
-        )
+        exp_cnt = int(base_sp.get("sample_count") or 3)
+
+        b_samples_raw = grp["before"]
+        a_samples_raw = grp["after"]
+
+        # If only AFTER is present, check if an existing BEFORE record exists in DB
+        if not b_samples_raw and a_samples_raw:
+            existing = conn.execute(
+                "SELECT id FROM measurements WHERE system_scope=? AND record_key=? ORDER BY id DESC LIMIT 1",
+                (scope, rk),
+            ).fetchone()
+            dec_a, str_a = parse_decimal_samples(a_samples_raw)
+            a_st, a_det = evaluate_ok_ng(dec_a, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl, expected_sample_count=exp_cnt)
+            a_s1, a_s2, a_s3 = samples_to_legacy(dec_a)
+            aj = build_samples_json(str_a)
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE measurements SET
+                        after_spl_1=?, after_spl_2=?, after_spl_3=?, after_samples_json=?,
+                        after_status=?, after_ng_details=?, is_improved=1, updated_at=?
+                    WHERE id=?
+                    """,
+                    (a_s1, a_s2, a_s3, aj, a_st, a_det, now, _scalar(existing)),
+                )
+                updated_after += 1
+                continue
+            b_samples_raw = a_samples_raw
+
+        dec_samples, str_samples = parse_decimal_samples(b_samples_raw)
+        status, ng_details = evaluate_ok_ng(dec_samples, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl, expected_sample_count=exp_cnt)
         if status == "NG":
             ng_count += 1
         s1, s2, s3 = samples_to_legacy(dec_samples)
         sj = build_samples_json(str_samples)
         snap = build_spec_snapshot(sp, "LIVE_SPEC", ctrl)
-        rk = build_record_key(row.measure_date, row.model, row.item, row.process, row.shift, row.line, row.time_slot, row.machine, row.needle)
 
         a_s1 = a_s2 = a_s3 = None
         aj = ""
         a_st = ""
         a_det = ""
         is_imp = 0
-        if row.after_samples:
-            dec_a, str_a = parse_decimal_samples(row.after_samples)
-            a_st, a_det = evaluate_ok_ng(dec_a, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl, expected_sample_count=int(base_sp.get("sample_count") or 3))
+        if a_samples_raw:
+            dec_a, str_a = parse_decimal_samples(a_samples_raw)
+            a_st, a_det = evaluate_ok_ng(dec_a, sp["spec_type"], sp["usl"], sp["lsl"], eff_ucl, eff_lcl, expected_sample_count=exp_cnt)
             a_s1, a_s2, a_s3 = samples_to_legacy(dec_a)
             aj = build_samples_json(str_a)
             is_imp = 1
+            updated_after += 1
 
         conn.execute(
             """
@@ -1044,10 +1089,10 @@ def commit_checksheet_import(req: ChecksheetCommitReq, scope: str = Query("inter
         )
         inserted += 1
 
-    log_audit(conn, user, "IMPORT", "CHECKSHEET_IMPORT", f"scope={scope}", "", f"inserted={inserted}, ng={ng_count}", "Import Checksheet Multi-Sheet", request)
+    log_audit(conn, user, "IMPORT", "CHECKSHEET_IMPORT", f"scope={scope}", "", f"inserted={inserted}, after={updated_after}, ng={ng_count}", "Import Checksheet Multi-Sheet", request)
     conn.commit()
     conn.close()
-    return {"ok": True, "inserted": inserted, "ng_count": ng_count}
+    return {"ok": True, "inserted": inserted, "updated_after": updated_after, "ng_count": ng_count}
 
 
 @app.post("/api/measurements")

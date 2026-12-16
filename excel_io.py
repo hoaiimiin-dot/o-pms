@@ -870,20 +870,33 @@ DEFAULT_VI_PROCESS_MAP = {
     "tra keo fpcb": ("Bond Weight", "FPCB"),
     "fpcb": ("Bond Weight", "FPCB"),
     "tra keo lens holder": ("Bond Weight", "Lens Holder Magnet X,Y"),
+    "lens holder magnet x,y": ("Bond Weight", "Lens Holder Magnet X,Y"),
     "lens holder": ("Bond Weight", "Lens Holder Magnet X,Y"),
     "tra grease af carrier": ("Grease Weight", "Grease OIS (AF Carrier)"),
+    "grease ois (af carrier)": ("Grease Weight", "Grease OIS (AF Carrier)"),
     "grease af carrier": ("Grease Weight", "Grease OIS (AF Carrier)"),
+    "tra grease ball guide": ("Grease Weight", "Grease OIS (Ball Guider)"),
     "tra grease ball guider": ("Grease Weight", "Grease OIS (Ball Guider)"),
+    "grease ois (ball guider)": ("Grease Weight", "Grease OIS (Ball Guider)"),
     "grease ball guider": ("Grease Weight", "Grease OIS (Ball Guider)"),
+    "tra keo af magnet": ("Bond Weight", "Carrier Magnet AF"),
     "tra keo carrier magnet": ("Bond Weight", "Carrier Magnet AF"),
+    "carrier magnet af": ("Bond Weight", "Carrier Magnet AF"),
     "carrier magnet": ("Bond Weight", "Carrier Magnet AF"),
+    "hook bonding mặt x1": ("Bond Weight", "Hook (X1)"),
+    "hook bonding mat x1": ("Bond Weight", "Hook (X1)"),
     "tra keo hook (x1)": ("Bond Weight", "Hook (X1)"),
     "hook (x1)": ("Bond Weight", "Hook (X1)"),
+    "hook bonding mặt x2": ("Bond Weight", "Hook (X2)"),
+    "hook bonding mat x2": ("Bond Weight", "Hook (X2)"),
     "tra keo hook (x2)": ("Bond Weight", "Hook (X2)"),
     "hook (x2)": ("Bond Weight", "Hook (X2)"),
+    "tra grease af housing": ("Grease Weight", "Grease AF (Sub1)"),
     "grease af housing": ("Grease Weight", "Grease AF (Sub1)"),
+    "grease af (sub1)": ("Grease Weight", "Grease AF (Sub1)"),
     "tra grease af": ("Grease Weight", "Grease AF (Sub1)"),
     "bonding s/c & lắp ráp s/c": ("Bond Weight", "Shield Can"),
+    "bonding s/c & lăp ráp s/c": ("Bond Weight", "Shield Can"),
     "bonding s/c": ("Bond Weight", "Shield Can"),
     "lắp ráp s/c": ("Bond Weight", "Shield Can"),
     "shield can": ("Bond Weight", "Shield Can"),
@@ -908,11 +921,43 @@ def _parse_any_date(val) -> str:
     if isinstance(val, date):
         return val.strftime("%Y-%m-%d")
     s = str(val or "").strip()
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%Y%m%d"):
         try:
-            return datetime.strptime(s[:10], fmt).strftime("%Y-%m-%d")
+            return datetime.strptime(s[:10] if fmt != "%Y%m%d" else s[:8], fmt).strftime("%Y-%m-%d")
         except ValueError:
             pass
+    return ""
+
+
+def _extract_date_from_filename(file_name: str) -> str:
+    import re
+    if not file_name:
+        return ""
+    m = re.search(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})", file_name)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    return ""
+
+
+def _norm_needle(val: str) -> str:
+    import re
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"(?:kim|needle|#)\s*(\d+)", s, re.IGNORECASE)
+    if m:
+        return f"#{int(m.group(1))}"
+    if s.isdigit():
+        return f"#{int(s)}"
+    return ""
+
+
+def _norm_machine(val: str) -> str:
+    import re
+    s = str(val or "").strip()
+    m = re.search(r"mc\s*#?\s*(\d+)", s, re.IGNORECASE)
+    if m:
+        return f"MC{int(m.group(1))}"
     return ""
 
 
@@ -920,128 +965,228 @@ def parse_checksheet_excel(
     file_bytes: bytes,
     spec_map: Dict[Tuple[str, str, str], Dict[str, Any]],
     custom_proc_map: Dict[str, str] = None,
+    file_name: str = "",
+    default_date: str = "",
 ) -> Dict[str, Any]:
     """
     Parse Multi-Model / Multi-Sheet PQC Checksheet Excel (e.g. PQC_ Data Bond All Model (time).xlsx).
-    Auto-detects Model & Line from sheet name/headers, Date, Shift, Time,
-    Before ('Ban đầu') & After ('Sau điều chỉnh') blocks, Machine (MC#1..3), and Needle (Kim 1/2).
+    Finds `header_item_row` dynamically (Col B='Item', Col I='SPL'), resolves 4-tier merged headers
+    (shift_row, time_row, stage_row, mc_row) from Col J+, and reads SPL samples VERTICALLY per Needle.
     """
+    import re
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
     proc_lookup = dict(DEFAULT_VI_PROCESS_MAP)
     if custom_proc_map:
         for k, v in custom_proc_map.items():
             if k and v:
-                # v can be "Item|||Process" or "Process"
                 if "|||" in v:
                     it, pr = v.split("|||", 1)
                     proc_lookup[k.strip().lower()] = (it.strip(), pr.strip())
                 else:
                     proc_lookup[k.strip().lower()] = ("", v.strip())
 
-    # Fallback process name lookup directly from spec_map
     spec_by_proc = {}
     for (m, it, pr), sp in spec_map.items():
         spec_by_proc[(m, pr.lower())] = sp
         spec_by_proc[("", pr.lower())] = sp
 
+    fallback_date = _extract_date_from_filename(file_name) or _parse_any_date(default_date) or date.today().strftime("%Y-%m-%d")
     rows_out = []
     errors = []
     unmapped = set()
     ng_count = 0
+    before_count = 0
     after_count = 0
-    sheets_scanned = 0
+    sheets_scanned = []
 
     for sname in wb.sheetnames:
         if sname.lower() in ("master", "summary", "ref", "master_specs_ref"):
             continue
         ws = wb[sname]
-        sheets_scanned += 1
+
+        # Build merged-cell lookup so horizontally & vertically merged cells resolve cleanly
+        merged_map = {}
+        for rng in ws.merged_cells.ranges:
+            top_val = ws.cell(rng.min_row, rng.min_col).value
+            for rr in range(rng.min_row, rng.max_row + 1):
+                for cc in range(rng.min_col, rng.max_col + 1):
+                    merged_map[(rr, cc)] = top_val
+
+        def cell_val(r: int, c: int):
+            if (r, c) in merged_map:
+                return merged_map[(r, c)]
+            return ws.cell(r, c).value
+
+        # 1. Dynamically find header_item_row: Col B (2) has 'Item' and Col I (9) has 'SPL'
+        header_item_row = None
+        for r in range(1, min(35, ws.max_row + 1)):
+            b_str = str(cell_val(r, 2) or "").strip().lower()
+            i_str = str(cell_val(r, 9) or "").strip().lower()
+            if b_str == "item" and "spl" in i_str:
+                header_item_row = r
+                break
+        if not header_item_row:
+            continue
+
+        sheets_scanned.append(sname)
         model, line = _parse_sheet_model_line(sname)
-        cur_date = date.today().strftime("%Y-%m-%d")
-        cur_shift = "Day"
-        cur_time = "Time 1"
+        cur_date = fallback_date
 
-        # Detect Before vs After column ranges & MC/Needle metadata on header rows
-        before_cols = []
-        after_cols = []
-        col_meta = {}  # col_idx -> (stage, mc, needle)
-
-        for r in range(1, min(25, ws.max_row + 1)):
-            for c in range(1, min(30, ws.max_column + 1)):
-                v = str(ws.cell(r, c).value or "").strip()
-                vl = v.lower()
-                if vl.startswith("date"):
-                    cand = ws.cell(r, c + 1).value or v.split(":", 1)[-1]
-                    pd = _parse_any_date(cand)
+        # Detect Model, Line, Date from rows above header_item_row
+        for r in range(1, header_item_row):
+            for c in range(1, min(20, ws.max_column + 1)):
+                raw = cell_val(r, c)
+                s_val = str(raw or "").strip()
+                if not s_val:
+                    continue
+                sl = s_val.lower()
+                if "model" in sl:
+                    mm = re.search(r"model\s*[:\-]?\s*(SO[0-9A-Z]+)", s_val, re.IGNORECASE)
+                    if mm:
+                        model = mm.group(1).upper()
+                if sl == "line" or sl == "line:":
+                    lv = str(cell_val(r, c + 1) or "").strip()
+                    if lv.isdigit():
+                        line = f"Line {int(lv)}"
+                    elif lv:
+                        lm = re.search(r"(\d+)", lv)
+                        if lm:
+                            line = f"Line {int(lm.group(1))}"
+                if sl.startswith("date"):
+                    cand = cell_val(r, c + 1) if ":" in sl or sl == "date" else s_val.split(":", 1)[-1]
+                    pd = _parse_any_date(cand) or _parse_any_date(s_val.split(":", 1)[-1])
                     if pd:
                         cur_date = pd
-                if "ban đầu" in vl or vl == "before":
-                    # scan sub-columns under Before block
-                    for sc in range(c, min(c + 12, ws.max_column + 1)):
-                        if "sau điều chỉnh" in str(ws.cell(r, sc).value or "").lower():
+
+        # 2. Resolve 4-tier headers for columns >= 10 (Col J+)
+        shift_row = max(1, header_item_row - 1)
+        time_row = header_item_row
+        stage_row = header_item_row + 1
+        mc_row = header_item_row + 2
+
+        col_combos = []
+        last_shift = "Day"
+        last_time = "Time 1"
+        last_stage = "BEFORE"
+        max_col = min(60, ws.max_column)
+
+        for c in range(10, max_col + 1):
+            sh_raw = str(cell_val(shift_row, c) or "").strip()
+            tm_raw = str(cell_val(time_row, c) or "").strip()
+            st_raw = str(cell_val(stage_row, c) or "").strip()
+            mc_raw = str(cell_val(mc_row, c) or "").strip()
+
+            if sh_raw:
+                sh_low = sh_raw.lower()
+                if "night" in sh_low:
+                    last_shift = "Night"
+                elif "day" in sh_low:
+                    last_shift = "Day"
+            if tm_raw:
+                tm_low = tm_raw.lower()
+                if "time 2" in tm_low or tm_low == "t2":
+                    last_time = "Time 2"
+                elif "time 1" in tm_low or tm_low == "t1":
+                    last_time = "Time 1"
+            if st_raw:
+                st_low = st_raw.lower()
+                if "sau" in st_low or "after" in st_low:
+                    last_stage = "AFTER"
+                elif "ban đầu" in st_low or "ban dau" in st_low or "before" in st_low:
+                    last_stage = "BEFORE"
+
+            mc_norm = _norm_machine(mc_raw)
+            if mc_norm:
+                col_combos.append({
+                    "col": c,
+                    "shift": last_shift,
+                    "time_slot": last_time,
+                    "data_stage": last_stage,
+                    "machine": mc_norm,
+                })
+
+        if not col_combos:
+            continue
+
+        # 3. Scan data rows vertically from header_item_row + 3 downwards
+        data_start_row = header_item_row + 3
+        blocks = []  # list of {"proc_raw": str, "matched_sp": dict, "needles": {needle: [row_indices]}}
+        cur_block = None
+        cur_needle = ""
+
+        for r in range(data_start_row, ws.max_row + 1):
+            b_raw = str(cell_val(r, 2) or "").strip()
+            h_raw = str(cell_val(r, 8) or "").strip()
+            i_raw = str(cell_val(r, 9) or "").strip()
+            b_low = b_raw.lower()
+            i_low = i_raw.lower()
+
+            # Stop/skip summary rows (Min, Max, Đánh giá)
+            if any(sk in b_low for sk in ("min", "max", "avg", "đánh giá", "danh gia", "total")) or any(
+                sk in i_low for sk in ("min", "max", "avg", "đánh giá", "danh gia")
+            ):
+                cur_needle = ""
+                continue
+
+            if not b_raw:
+                continue
+
+            # Start a new process block if Col B changed
+            if not cur_block or cur_block["proc_raw"] != b_raw:
+                matched_sp = None
+                mapped = proc_lookup.get(b_low)
+                if not mapped:
+                    for k_map, v_map in proc_lookup.items():
+                        if k_map in b_low:
+                            mapped = v_map
                             break
-                        before_cols.append(sc)
-                if "sau điều chỉnh" in vl or vl == "after":
-                    for sc in range(c, min(c + 12, ws.max_column + 1)):
-                        after_cols.append(sc)
+                if mapped:
+                    it_m, pr_m = mapped
+                    matched_sp = spec_map.get((model, it_m, pr_m)) if it_m else spec_by_proc.get((model, pr_m.lower()))
+                    if not matched_sp:
+                        matched_sp = spec_by_proc.get(("", pr_m.lower()))
+                else:
+                    matched_sp = spec_by_proc.get((model, b_low)) or spec_by_proc.get(("", b_low))
 
-        # If no explicit 'Ban đầu' header found, scan for numeric sample columns starting at col 4+
-        for r in range(1, ws.max_row + 1):
-            row_vals = [ws.cell(r, c).value for c in range(1, min(40, ws.max_column + 1))]
-            row_strs = [str(x or "").strip() for x in row_vals]
-            row_join = " ".join(row_strs).lower()
-
-            # Update context (Date / Shift / Time) if present in row
-            if "date:" in row_join or (row_strs[0].lower() == "date"):
-                for cell_v in row_vals:
-                    pd = _parse_any_date(cell_v)
-                    if pd:
-                        cur_date = pd
-                        break
-            if "night shift" in row_join or row_join.strip() == "night":
-                cur_shift = "Night"
-            elif "day shift" in row_join or row_join.strip() == "day":
-                cur_shift = "Day"
-            if "time 2" in row_join:
-                cur_time = "Time 2"
-            elif "time 1" in row_join:
-                cur_time = "Time 1"
-
-            # Skip summary rows
-            first_non_empty = next((s for s in row_strs[:4] if s), "")
-            fn_low = first_non_empty.lower()
-            if not first_non_empty or any(skip in fn_low for skip in ("min", "max", "avg", "đánh giá", "spec", "date", "shift", "model", "line", "ban đầu", "sau điều chỉnh", "hạng mục", "công đoạn")):
-                continue
-
-            # Resolve process name
-            matched_sp = None
-            mapped = proc_lookup.get(fn_low)
-            if not mapped:
-                for k_map, v_map in proc_lookup.items():
-                    if k_map in fn_low:
-                        mapped = v_map
-                        break
-            if mapped:
-                it_m, pr_m = mapped
-                matched_sp = spec_map.get((model, it_m, pr_m)) if it_m else spec_by_proc.get((model, pr_m.lower()))
                 if not matched_sp:
-                    matched_sp = spec_by_proc.get(("", pr_m.lower()))
-            else:
-                matched_sp = spec_by_proc.get((model, fn_low)) or spec_by_proc.get(("", fn_low))
+                    unmapped.add(b_raw)
+                    cur_block = {"proc_raw": b_raw, "matched_sp": None, "needles": {}}
+                    cur_needle = ""
+                    continue
 
-            if not matched_sp:
-                # Check if row actually has numeric measurements; if so, report unmapped process
-                has_nums = any(isinstance(x, (int, float)) and x != 0 for x in row_vals[2:12])
-                if has_nums:
-                    unmapped.add(first_non_empty)
+                cur_block = {"proc_raw": b_raw, "matched_sp": matched_sp, "needles": {}}
+                blocks.append(cur_block)
+                cur_needle = ""
+
+            if not cur_block or not cur_block["matched_sp"]:
                 continue
 
-            # Extract Before & After numeric samples (ignoring 0, '-', None)
-            def extract_nums(cols_list):
-                nums = []
-                for ci in cols_list:
-                    if ci - 1 < len(row_vals):
-                        v = row_vals[ci - 1]
+            nd = _norm_needle(h_raw)
+            if nd:
+                cur_needle = nd
+            if not cur_needle:
+                # Fallback if SPL label is #1..#3 or #4..#6
+                if i_raw in ("#1", "#2", "#3", "1", "2", "3"):
+                    cur_needle = "#1"
+                elif i_raw in ("#4", "#5", "#6", "4", "5", "6"):
+                    cur_needle = "#2"
+                else:
+                    cur_needle = "#1"
+
+            cur_block["needles"].setdefault(cur_needle, []).append(r)
+
+        # 4. Extract vertical SPL samples for each (process, needle, col_combo)
+        for blk in blocks:
+            sp = blk["matched_sp"]
+            if not sp:
+                continue
+            exp_cnt = int(sp.get("sample_count") or 3)
+            for needle, r_list in blk["needles"].items():
+                for combo in col_combos:
+                    c = combo["col"]
+                    nums = []
+                    for rr in r_list:
+                        v = ws.cell(rr, c).value
                         if v is None or str(v).strip() in ("", "-", "0"):
                             continue
                         try:
@@ -1050,60 +1195,53 @@ def parse_checksheet_excel(
                                 nums.append(fv)
                         except (ValueError, TypeError):
                             pass
-                return nums
 
-            if before_cols:
-                b_nums = extract_nums(before_cols)[:20]
-                a_nums = extract_nums(after_cols)[:20]
-            else:
-                # Fallback: take first 3..N numeric cells after column 2
-                all_nums = extract_nums(list(range(3, min(23, ws.max_column + 1))))
-                b_nums = all_nums[: int(matched_sp.get("sample_count") or 3)]
-                a_nums = []
+                    if not nums:
+                        continue
 
-            if not b_nums:
-                continue
+                    mc_eff = combo["machine"]
+                    if sp["process"] == "Hook (X1)":
+                        mc_eff = "MC1 (X1)"
+                    elif sp["process"] == "Hook (X2)":
+                        mc_eff = "MC1 (X2)"
 
-            st, det = evaluate_ok_ng(
-                b_nums, matched_sp["spec_type"], matched_sp["usl"], matched_sp["lsl"],
-                matched_sp.get("ucl"), matched_sp.get("lcl"),
-                expected_sample_count=int(matched_sp.get("sample_count") or 3),
-            )
-            if st == "NG":
-                ng_count += 1
+                    st, det = evaluate_ok_ng(
+                        nums,
+                        sp["spec_type"],
+                        sp["usl"],
+                        sp["lsl"],
+                        sp.get("ucl"),
+                        sp.get("lcl"),
+                        expected_sample_count=exp_cnt,
+                    )
+                    if st == "NG":
+                        ng_count += 1
+                    if combo["data_stage"] == "BEFORE":
+                        before_count += 1
+                    else:
+                        after_count += 1
 
-            a_st, a_det = "", ""
-            if a_nums:
-                after_count += 1
-                a_st, a_det = evaluate_ok_ng(
-                    a_nums, matched_sp["spec_type"], matched_sp["usl"], matched_sp["lsl"],
-                    matched_sp.get("ucl"), matched_sp.get("lcl"),
-                    expected_sample_count=int(matched_sp.get("sample_count") or 3),
-                )
-
-            rows_out.append({
-                "sheet": sname,
-                "row_num": r,
-                "source_process": first_non_empty,
-                "measure_date": cur_date,
-                "model": matched_sp["model"],
-                "item": matched_sp["item"],
-                "process": matched_sp["process"],
-                "shift": cur_shift,
-                "line": line,
-                "time_slot": cur_time,
-                "machine": "MC1",
-                "needle": "#1",
-                "samples": [str(x) for x in b_nums],
-                "spl_1": b_nums[0] if len(b_nums) > 0 else None,
-                "spl_2": b_nums[1] if len(b_nums) > 1 else None,
-                "spl_3": b_nums[2] if len(b_nums) > 2 else None,
-                "status": st,
-                "ng_details": det,
-                "after_samples": [str(x) for x in a_nums],
-                "after_status": a_st,
-                "after_ng_details": a_det,
-            })
+                    rows_out.append({
+                        "sheet": sname,
+                        "row_num": r_list[0],
+                        "source_process": blk["proc_raw"],
+                        "measure_date": cur_date,
+                        "model": model,
+                        "item": sp["item"],
+                        "process": sp["process"],
+                        "shift": combo["shift"],
+                        "line": line,
+                        "time_slot": combo["time_slot"],
+                        "machine": mc_eff,
+                        "needle": needle,
+                        "data_stage": combo["data_stage"],
+                        "samples": [str(x) for x in nums],
+                        "spl_1": nums[0] if len(nums) > 0 else None,
+                        "spl_2": nums[1] if len(nums) > 1 else None,
+                        "spl_3": nums[2] if len(nums) > 2 else None,
+                        "status": st,
+                        "ng_details": det,
+                    })
 
     return {
         "sheets_scanned": sheets_scanned,
@@ -1111,5 +1249,6 @@ def parse_checksheet_excel(
         "unmapped_processes": sorted(unmapped),
         "errors": errors,
         "ng_count": ng_count,
+        "before_count": before_count,
         "after_count": after_count,
     }
