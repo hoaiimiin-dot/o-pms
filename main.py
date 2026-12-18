@@ -3260,3 +3260,295 @@ def update_system_settings(req: SystemSettingReq, admin=Depends(require_admin), 
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
+# ==================== SPHERE MODULE ====================
+from sphere_engine import compute_sphere_matrix, export_sphere_excel, match_record_to_sphere_spec
+
+
+class SphereSpecUpdateReq(BaseModel):
+    lcl: Optional[float] = None
+    ucl: Optional[float] = None
+    lsl_sphere: Optional[float] = None
+    target_sphere: Optional[float] = None
+    usl_sphere: Optional[float] = None
+    lsl: Optional[float] = None
+    target: Optional[float] = None
+    usl: Optional[float] = None
+    ooc_spec_pct: Optional[float] = 80.0
+    cpk_spec: Optional[float] = 1.0
+    r_spec: Optional[float] = None
+    target_warn_pct: Optional[float] = 20.0
+    target_warn_enabled: Optional[int] = 1
+    monitoring_process_key: Optional[str] = None
+    mapping_rule: Optional[str] = None
+
+
+class SphereBulkItemReq(SphereSpecUpdateReq):
+    model: str = "SO1C34"
+    item: str
+    mc: Optional[str] = None
+
+
+class SphereAutoCalcReq(BaseModel):
+    model: str = "SO1C34"
+    push_factor: float = 0.3
+
+
+class SphereRecordEditReq(BaseModel):
+    samples: Optional[List[Any]] = None
+    acknowledge_only: bool = False
+    reason: str = ""
+
+
+@app.get("/api/sphere/data")
+def get_sphere_data(
+    model: str = Query("SO1C34"),
+    from_date: str = Query("2026-12-01"),
+    to_date: str = Query("2026-12-31"),
+    line: str = Query("ALL"),
+    data_stage: str = Query("AFTER"),
+    user=Depends(get_current_user),
+):
+    require_scope_perm(user, "customer", "view")
+    conn = get_conn()
+    res = compute_sphere_matrix(conn, model, from_date, to_date, line, data_stage)
+    conn.close()
+    return res
+
+
+@app.get("/api/sphere/specs")
+def get_sphere_specs(model: str = Query("SO1C34"), user=Depends(get_current_user)):
+    require_scope_perm(user, "customer", "view")
+    conn = get_conn()
+    rows = [dict(r) for r in conn.execute("SELECT * FROM sphere_specs WHERE model = ? ORDER BY sort_order ASC, id ASC", (model,)).fetchall()]
+    conn.close()
+    return {"specs": rows}
+
+
+@app.put("/api/sphere/specs/{spec_id}")
+def update_sphere_spec(spec_id: int, req: SphereSpecUpdateReq, user=Depends(require_spec_editor), request: Request = None):
+    conn = get_conn()
+    old = conn.execute("SELECT * FROM sphere_specs WHERE id = ?", (spec_id,)).fetchone()
+    if not old:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy Sphere Spec.")
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        """
+        UPDATE sphere_specs SET
+            lcl=?, ucl=?, lsl_sphere=?, target_sphere=?, usl_sphere=?,
+            lsl=?, target=?, usl=?, ooc_spec_pct=?, cpk_spec=?, r_spec=?,
+            target_warn_pct=?, target_warn_enabled=?,
+            monitoring_process_key=COALESCE(?, monitoring_process_key),
+            mapping_rule=COALESCE(?, mapping_rule),
+            updated_by=?, updated_at=?
+        WHERE id=?
+        """,
+        (
+            req.lcl, req.ucl, req.lsl_sphere, req.target_sphere, req.usl_sphere,
+            req.lsl, req.target, req.usl, req.ooc_spec_pct, req.cpk_spec, req.r_spec,
+            req.target_warn_pct, req.target_warn_enabled,
+            req.monitoring_process_key, req.mapping_rule,
+            user["email"], now, spec_id,
+        ),
+    )
+    log_audit(conn, user, "UPDATE", "SPHERE_SPEC", f"#{spec_id} {old['item']} {old['line']}", f"LSL_S={old['lsl_sphere']}, USL_S={old['usl_sphere']}", f"LSL_S={req.lsl_sphere}, USL_S={req.usl_sphere}", "Cập nhật Sphere Spec", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.post("/api/sphere/specs/bulk-item")
+def bulk_update_sphere_spec_by_item(req: SphereBulkItemReq, user=Depends(require_spec_editor), request: Request = None):
+    conn = get_conn()
+    now = datetime.now().isoformat(timespec="seconds")
+    sql = """
+        UPDATE sphere_specs SET
+            lcl=?, ucl=?, lsl_sphere=?, target_sphere=?, usl_sphere=?,
+            lsl=?, target=?, usl=?, ooc_spec_pct=?, cpk_spec=?, r_spec=?,
+            target_warn_pct=?, target_warn_enabled=?, updated_by=?, updated_at=?
+        WHERE model=? AND item=?
+    """
+    params = [
+        req.lcl, req.ucl, req.lsl_sphere, req.target_sphere, req.usl_sphere,
+        req.lsl, req.target, req.usl, req.ooc_spec_pct, req.cpk_spec, req.r_spec,
+        req.target_warn_pct, req.target_warn_enabled, user["email"], now,
+        req.model, req.item,
+    ]
+    if req.mc:
+        sql += " AND mc=?"
+        params.append(req.mc)
+    cur = conn.execute(sql, params)
+    log_audit(conn, user, "UPDATE", "SPHERE_SPEC_BULK", f"{req.model} | {req.item}", "", f"LCL={req.lcl}, UCL={req.ucl}, LSL_S={req.lsl_sphere}, USL_S={req.usl_sphere}", "Áp dụng hàng loạt 5 Line", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "updated": cur.rowcount}
+
+
+@app.post("/api/sphere/specs/auto-calc")
+def auto_calc_sphere_specs(req: SphereAutoCalcReq, user=Depends(require_spec_editor), request: Request = None):
+    conn = get_conn()
+    now = datetime.now().isoformat(timespec="seconds")
+    rows = [dict(r) for r in conn.execute("SELECT * FROM sphere_specs WHERE model = ?", (req.model,)).fetchall()]
+    updated = 0
+    for sp in rows:
+        if sp["is_one_sided"]:
+            lsl = sp.get("lsl")
+            if lsl is not None:
+                lsl_s = round(float(lsl), 4)
+                lcl = round(float(lsl) * (1.0 + float(req.push_factor)), 4)
+                conn.execute(
+                    "UPDATE sphere_specs SET lsl_sphere=?, lcl=?, updated_by=?, updated_at=? WHERE id=?",
+                    (lsl_s, lcl, user["email"], now, sp["id"]),
+                )
+                updated += 1
+        else:
+            lsl, tgt, usl = sp.get("lsl"), sp.get("target"), sp.get("usl")
+            if lsl is not None and tgt is not None and usl is not None:
+                half_tol = (float(usl) - float(lsl)) / 2.0
+                lsl_s = round(float(tgt) - 0.9 * half_tol, 4)
+                usl_s = round(float(tgt) + 0.9 * half_tol, 4)
+                lcl = round(float(tgt) - 0.4 * half_tol, 4)
+                ucl = round(float(tgt) + 0.4 * half_tol, 4)
+                r_sp = round(half_tol, 4)
+                conn.execute(
+                    "UPDATE sphere_specs SET lcl=?, ucl=?, lsl_sphere=?, target_sphere=?, usl_sphere=?, r_spec=?, updated_by=?, updated_at=? WHERE id=?",
+                    (lcl, ucl, lsl_s, float(tgt), usl_s, r_sp, user["email"], now, sp["id"]),
+                )
+                updated += 1
+    log_audit(conn, user, "UPDATE", "SPHERE_SPEC_AUTOCALC", req.model, "", f"push_factor={req.push_factor}, rows={updated}", "Tự động tính Spec Sphere từ Spec gốc", request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "updated": updated}
+
+
+@app.get("/api/sphere/cell-records")
+def get_sphere_cell_records(
+    spec_id: int = Query(...),
+    measure_date: str = Query(...),
+    shift: str = Query("Day"),
+    data_stage: str = Query("AFTER"),
+    user=Depends(get_current_user),
+):
+    require_scope_perm(user, "customer", "view")
+    conn = get_conn()
+    sp_row = conn.execute("SELECT * FROM sphere_specs WHERE id = ?", (spec_id,)).fetchone()
+    if not sp_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy Sphere Spec.")
+    sp = dict(sp_row)
+
+    sql = "SELECT * FROM monitoring_records WHERE model = ? AND measure_date = ? AND shift = ? AND line = ?"
+    params: List[Any] = [sp["model"], measure_date, shift, sp["line"]]
+    stg = (data_stage or "AFTER").upper()
+    if stg in ("BEFORE", "AFTER"):
+        sql += " AND data_stage = ?"
+        params.append(stg)
+    sql += " ORDER BY time_slot ASC, id ASC"
+    all_recs = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    conn.close()
+
+    matched = []
+    for rec in all_recs:
+        if match_record_to_sphere_spec(rec, sp):
+            rec["samples"] = [str(x) for x in extract_samples(rec, use_after=False, as_decimal=True)]
+            matched.append(rec)
+    return {"spec": sp, "measure_date": measure_date, "shift": shift, "records": matched}
+
+
+@app.put("/api/sphere/records/{record_id}")
+def update_sphere_monitoring_record(record_id: int, req: SphereRecordEditReq, user=Depends(get_current_user), request: Request = None):
+    require_scope_perm(user, "customer", "edit")
+    if not (req.reason or "").strip():
+        raise HTTPException(status_code=400, detail="Vui lòng nhập lý do điều chỉnh / xác nhận.")
+    conn = get_conn()
+    rec_row = conn.execute("SELECT * FROM monitoring_records WHERE id = ?", (record_id,)).fetchone()
+    if not rec_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi Data Monitoring.")
+    rec = dict(rec_row)
+    if rec.get("is_released") == 1:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Bản ghi thuộc Customer Report đã Released, không thể sửa trực tiếp.")
+
+    now = datetime.now().isoformat(timespec="seconds")
+    old_sj = rec.get("samples_json") or ""
+
+    if req.acknowledge_only or not req.samples:
+        conn.execute(
+            "UPDATE monitoring_records SET is_manual_edited=1, ng_details=?, updated_at=? WHERE id=?",
+            (f"[Confirmed: {req.reason.strip()}]", now, record_id),
+        )
+        log_audit(conn, user, "CONFIRM", "MONITORING_RECORD", f"MR#{record_id} ({rec['process']} {rec['line']})", old_sj, old_sj, req.reason.strip(), request)
+        conn.commit()
+        conn.close()
+        return {"ok": True, "is_manual_edited": True}
+
+    dec_s, str_s = parse_decimal_samples(req.samples)
+    if not dec_s:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Danh sách mẫu đo không hợp lệ.")
+
+    # Save version history before updating
+    v_row = conn.execute("SELECT MAX(version_number) AS mv FROM monitoring_record_versions WHERE monitoring_record_id=?", (record_id,)).fetchone()
+    next_rv = int((v_row["mv"] if isinstance(v_row, dict) else v_row[0]) or 0) + 1
+    conn.execute(
+        """
+        INSERT INTO monitoring_record_versions
+        (monitoring_record_id, version_number, samples_json, sample_count, status, changed_by, change_reason, changed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (record_id, next_rv, old_sj, rec.get("sample_count") or len(dec_s), rec.get("status") or "OK", user["email"], req.reason.strip(), now),
+    )
+
+    s1, s2, s3 = samples_to_legacy(dec_s)
+    sj = build_samples_json(str_s)
+    # Re-evaluate against master_specs if available
+    sp_base = conn.execute(
+        "SELECT * FROM master_specs WHERE model=? AND item=? AND process=? AND is_active=1",
+        (rec["model"], rec["item"], rec["process"]),
+    ).fetchone()
+    new_status, new_det = "OK", ""
+    if sp_base:
+        spb = dict(sp_base)
+        new_status, new_det = evaluate_ok_ng(dec_s, spb["spec_type"], spb["usl"], spb["lsl"], spb.get("ucl"), spb.get("lcl"), expected_sample_count=int(spb.get("sample_count") or 3))
+
+    conn.execute(
+        """
+        UPDATE monitoring_records
+        SET samples_json=?, sample_count=?, spl_1=?, spl_2=?, spl_3=?, status=?, ng_details=?, is_manual_edited=1, updated_at=?
+        WHERE id=?
+        """,
+        (sj, len(dec_s), s1, s2, s3, new_status, new_det, now, record_id),
+    )
+    log_audit(conn, user, "UPDATE", "MONITORING_RECORD", f"MR#{record_id} ({rec['process']} {rec['line']} {rec['measure_date']})", old_sj, sj, req.reason.strip(), request)
+    conn.commit()
+    conn.close()
+    return {"ok": True, "is_manual_edited": True, "samples": str_s, "status": new_status}
+
+
+@app.get("/api/sphere/export")
+def export_sphere_xlsx(
+    model: str = Query("SO1C34"),
+    from_date: str = Query("2026-12-01"),
+    to_date: str = Query("2026-12-31"),
+    line: str = Query("ALL"),
+    data_stage: str = Query("AFTER"),
+    include_alerts: bool = Query(False),
+    user=Depends(get_current_user),
+):
+    require_scope_perm(user, "customer", "view")
+    conn = get_conn()
+    res = compute_sphere_matrix(conn, model, from_date, to_date, line, data_stage)
+    conn.close()
+    xlsx_bytes = export_sphere_excel(
+        res["specs"], res["dates"], res["matrix"], res["alerts_list"], model, include_alerts=include_alerts
+    )
+    ym = from_date[:7] if len(from_date) >= 7 else "export"
+    fname = f"Sphere_{model}_{ym}.xlsx"
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

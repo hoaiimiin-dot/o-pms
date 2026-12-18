@@ -136,6 +136,11 @@
             <span class="sb-text" data-i18n="nav_spc">SPC Analysis</span>
           </button>
 
+          <button onclick="switchTab('sphere')" id="nav-sphere" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9"/></svg>
+            <span class="sb-text" data-i18n="nav_sphere">Sphere</span>
+          </button>
+
           <button onclick="switchTab('reports')" id="nav-reports" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium transition">
             <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
             <span class="sb-text" data-i18n="nav_reports">Customer Report</span>
@@ -659,6 +664,80 @@
           </div>
         </section>
 
+        <!-- TAB 11: SPHERE MONITORING -->
+        <section id="tab-sphere" class="hidden tab-pane space-y-4">
+          <div class="p-card p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="font-bold text-slate-800 text-sm">Sphere — Tổng hợp trung bình Ngày / Ca (Data Monitoring)</h2>
+                <p class="text-[11px] text-slate-500">Gộp AVG theo (Ngày, Model, Line, ITEM, MC, Needle, Shift) từ Data Monitoring — không phụ thuộc time_slot.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-[#E2E8F0] cursor-pointer">
+                  <input id="sph-inc-alerts" type="checkbox" class="rounded text-[#4F46E5]" />
+                  <span>Kèm sheet danh sách cảnh báo</span>
+                </label>
+                <button onclick="exportSphereExcel()" class="px-3.5 py-2 bg-[#10B981] hover:bg-emerald-700 text-white font-semibold rounded-xl">↓ Xuất Sphere.xlsx</button>
+                <button id="btn-sph-specs" onclick="openSphereSpecsModal()" class="hidden px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded-xl">⚙ Cài đặt Spec Sphere</button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end text-xs">
+              <div><label class="block text-slate-500 mb-1">Model</label><select id="sph-model" onchange="loadSphereData()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white"></select></div>
+              <div><label class="block text-slate-500 mb-1">Từ ngày</label><input id="sph-from" type="date" onchange="loadSphereData()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white" /></div>
+              <div><label class="block text-slate-500 mb-1">Đến ngày</label><input id="sph-to" type="date" onchange="loadSphereData()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white" /></div>
+              <div>
+                <label class="block text-slate-500 mb-1">Line</label>
+                <select id="sph-line" onchange="loadSphereData()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white">
+                  <option value="ALL">All Lines</option><option>Line 1</option><option>Line 2</option><option>Line 3</option><option>Line 4</option><option>Line 5</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-slate-500 mb-1">Giai đoạn</label>
+                <select id="sph-stage" onchange="loadSphereData()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white">
+                  <option value="AFTER" selected>AFTER (Mặc định)</option>
+                  <option value="BEFORE">BEFORE</option>
+                  <option value="ALL">ALL</option>
+                </select>
+              </div>
+              <label class="flex items-center gap-2 px-3 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 cursor-pointer">
+                <input id="sph-only-alerts" type="checkbox" onchange="renderSphereTable()" class="rounded text-[#4F46E5]" />
+                <span class="font-medium text-slate-700">Chỉ xem dòng cảnh báo</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- ALERT BANNER -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <button onclick="setSphereAlertFilter('ALL')" id="sph-flt-all" class="p-card p-3 text-left border-l-4 border-l-slate-400 hover:bg-slate-50">
+              <div class="text-slate-500">Tổng cảnh báo</div>
+              <div id="sph-cnt-all" class="text-lg font-bold text-slate-800 mt-0.5">0</div>
+            </button>
+            <button onclick="setSphereAlertFilter('CRITICAL')" id="sph-flt-crit" class="p-card p-3 text-left border-l-4 border-l-[#DC2626] bg-[#FEE2E2]/40 hover:bg-[#FEE2E2]/70">
+              <div class="text-[#991B1B] font-semibold">🔴 Vượt Spec Sphere</div>
+              <div id="sph-cnt-crit" class="text-lg font-bold text-[#991B1B] mt-0.5">0</div>
+            </button>
+            <button onclick="setSphereAlertFilter('WARNING')" id="sph-flt-warn" class="p-card p-3 text-left border-l-4 border-l-[#EA580C] bg-[#FFEDD5]/40 hover:bg-[#FFEDD5]/70">
+              <div class="text-[#9A3412] font-semibold">🟠 Vượt LCL / UCL</div>
+              <div id="sph-cnt-warn" class="text-lg font-bold text-[#9A3412] mt-0.5">0</div>
+            </button>
+            <button onclick="setSphereAlertFilter('TARGET_DRIFT')" id="sph-flt-drift" class="p-card p-3 text-left border-l-4 border-l-[#CA8A04] bg-[#FEF9C3]/40 hover:bg-[#FEF9C3]/70">
+              <div class="text-[#854D0E] font-semibold">🟡 Lệch Target</div>
+              <div id="sph-cnt-drift" class="text-lg font-bold text-[#854D0E] mt-0.5">0</div>
+            </button>
+          </div>
+
+          <!-- SPHERE MATRIX TABLE -->
+          <div class="p-card overflow-hidden">
+            <div class="overflow-x-auto max-h-[68vh]">
+              <table class="text-[11px] text-center border-collapse w-max min-w-full">
+                <thead id="sph-thead" class="sticky top-0 z-20 bg-slate-100"></thead>
+                <tbody id="sph-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
       </main>
     </div>
   </div>
@@ -832,6 +911,60 @@
     </div>
   </div>
 
+  <!-- SPHERE CELL DETAIL MODAL -->
+  <div id="sphere-cell-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
+    <div class="p-card max-w-md w-full p-5 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-slate-800 text-sm">Chi tiết ô Sphere</h3>
+        <button onclick="document.getElementById('sphere-cell-modal').classList.add('hidden')" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+      <div id="sph-cell-meta" class="font-semibold text-slate-700"></div>
+      <div id="sph-cell-body" class="p-3 rounded-xl bg-slate-50 border border-[#E2E8F0] space-y-1.5"></div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="document.getElementById('sphere-cell-modal').classList.add('hidden')" class="px-3.5 py-2 bg-slate-100 rounded-xl">Đóng</button>
+        <button onclick="openSphereRecordsDrawer()" class="px-3.5 py-2 bg-[#4F46E5] hover:bg-indigo-700 text-white rounded-xl font-semibold">Mở dữ liệu gốc / Điều chỉnh</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SPHERE SOURCE RECORDS DRAWER -->
+  <div id="sphere-records-modal" class="hidden fixed inset-0 bg-black/40 z-50 flex justify-end">
+    <div class="bg-white w-full max-w-2xl h-full p-5 overflow-y-auto shadow-2xl space-y-4 text-xs">
+      <div class="flex items-center justify-between border-b pb-3">
+        <div>
+          <h3 class="font-bold text-slate-800 text-sm">Dữ liệu gốc Data Monitoring &amp; Điều chỉnh</h3>
+          <div id="sph-rec-subtitle" class="text-[11px] text-slate-500 mt-0.5"></div>
+        </div>
+        <button onclick="document.getElementById('sphere-records-modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-xl font-semibold">Đóng</button>
+      </div>
+      <div id="sph-rec-list" class="space-y-3"></div>
+    </div>
+  </div>
+
+  <!-- SPHERE SPECS ADMIN MODAL -->
+  <div id="sphere-specs-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
+    <div class="p-card max-w-6xl w-full p-5 space-y-3 max-h-[90vh] flex flex-col text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+        <div>
+          <h3 class="font-bold text-slate-800 text-sm">Cài đặt Spec Sphere (Độc lập với Spec gốc)</h3>
+          <p class="text-[11px] text-slate-500">Chỉnh sửa trực tiếp từng dòng, áp dụng cả 5 Line theo ITEM, hoặc tự động tính từ Spec gốc.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="autoCalcSphereSpecs()" class="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-semibold">⚡ Tự động tính từ Spec gốc</button>
+          <button onclick="document.getElementById('sphere-specs-modal').classList.add('hidden')" class="px-3 py-1.5 bg-slate-100 rounded-xl font-semibold">Đóng</button>
+        </div>
+      </div>
+      <div class="overflow-auto flex-1">
+        <table class="w-full text-[11px] text-left border-collapse">
+          <thead class="bg-slate-50 sticky top-0 z-10 text-slate-600">
+            <tr><th class="p-2">Line</th><th class="p-2">ITEM</th><th class="p-2">MC</th><th class="p-2">Needle</th><th class="p-2">LCL</th><th class="p-2">UCL</th><th class="p-2">LSL_S</th><th class="p-2">TGT_S</th><th class="p-2">USL_S</th><th class="p-2">Warn%</th><th class="p-2">Actions</th></tr>
+          </thead>
+          <tbody id="sph-specs-tbody" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- SPEC MODAL -->
   <div id="spec-modal" class="hidden fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4">
     <div class="p-card max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
@@ -975,7 +1108,7 @@ const I18N = {
     plan_grid_title: "Ma trận lập Kế hoạch hoạt động (Quick Grid)", plan_dl_tpl: "↓ Mẫu Plan", plan_export: "↓ Xuất Plan", plan_import: "↑ Import Plan",
     plan_from: "Từ ngày", plan_to: "Đến ngày", plan_note_lbl: "Ghi chú", plan_select_all: "Chọn tất cả", plan_clear_all: "Bỏ chọn tất cả", plan_save_btn: "Lưu Plan",
     plan_copy_title: "Copy Plan từ ngày / tuần trước", plan_copy_btn: "Copy Plan", plan_alerts_title: "Cảnh báo thiếu dữ liệu theo Plan",
-    nav_improvements: "Cải tiến (8D)", nav_spc: "Phân tích SPC", nav_reports: "Báo cáo Khách hàng", nav_settings: "Cài đặt Hệ thống",
+    nav_improvements: "Cải tiến (8D)", nav_spc: "Phân tích SPC", nav_sphere: "Sphere", nav_reports: "Báo cáo Khách hàng", nav_settings: "Cài đặt Hệ thống",
     imp_title: "Quản lý Dự án Cải tiến (Improvement & Evidences)", rep_title: "Báo cáo Khách hàng (Draft → Released)", set_title: "Cấu hình Hệ thống (Chỉ Admin)"
   },
   en: {
@@ -1003,7 +1136,7 @@ const I18N = {
     plan_grid_title: "Daily Production Plan Matrix (Quick Grid)", plan_dl_tpl: "↓ Plan Template", plan_export: "↓ Export Plan", plan_import: "↑ Import Plan",
     plan_from: "From Date", plan_to: "To Date", plan_note_lbl: "Note", plan_select_all: "Select All", plan_clear_all: "Clear All", plan_save_btn: "Save Plan",
     plan_copy_title: "Copy Plan from Previous Day / Week", plan_copy_btn: "Copy Plan", plan_alerts_title: "Missing Check Alerts (By Plan)",
-    nav_improvements: "Improvements", nav_spc: "SPC Analysis", nav_reports: "Customer Report", nav_settings: "System Settings",
+    nav_improvements: "Improvements", nav_spc: "SPC Analysis", nav_sphere: "Sphere", nav_reports: "Customer Report", nav_settings: "System Settings",
     imp_title: "Improvement Projects & Evidences", rep_title: "Customer Report Workflow (Draft → Released)", set_title: "System Settings (Admin Only)"
   },
   ko: {
@@ -1169,6 +1302,7 @@ function switchTab(tab) {
   if (tab === "users") loadUsers();
   if (tab === "improvements") loadImprovements();
   if (tab === "spc") loadSpcAnalysis();
+  if (tab === "sphere") initSphereTab();
   if (tab === "reports") loadCustomerReports();
   if (tab === "settings") loadSystemSettings();
 }
@@ -1245,7 +1379,7 @@ async function loadSpecs() {
   const groups = [...new Set(allSpecs.map(s => s.item_group))];
   const items = [...new Set(allSpecs.map(s => s.item))];
 
-  ["dash-model", "ov-model", "tr-model", "chk-model", "plan-model", "spc-model", "imp-mon-model"].forEach(id => {
+  ["dash-model", "ov-model", "tr-model", "chk-model", "plan-model", "spc-model", "imp-mon-model", "sph-model"].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     const prev = el.value;
@@ -2529,6 +2663,218 @@ async function saveSystemSettings(e) {
     })});
     alert("Đã lưu cấu hình hệ thống!");
   } catch (err) { alert(err.message); }
+}
+
+// ---------- SPHERE MODULE ----------
+let sphereCache = null;
+let sphereAlertFilter = "ALL";
+let activeSphereCell = null;
+
+function initSphereTab() {
+  if (!document.getElementById("sph-from").value) document.getElementById("sph-from").value = "2026-12-01";
+  if (!document.getElementById("sph-to").value) document.getElementById("sph-to").value = "2026-12-31";
+  const canCfg = ["admin", "qa_manager"].includes(currentUser?.role);
+  const btn = document.getElementById("btn-sph-specs");
+  if (btn) btn.classList.toggle("hidden", !canCfg);
+  loadSphereData();
+}
+
+async function loadSphereData() {
+  const model = document.getElementById("sph-model").value || "SO1C34";
+  const from_date = document.getElementById("sph-from").value;
+  const to_date = document.getElementById("sph-to").value;
+  const line = document.getElementById("sph-line").value;
+  const data_stage = document.getElementById("sph-stage").value;
+  if (!from_date || !to_date) return;
+
+  const qs = new URLSearchParams({ model, from_date, to_date, line, data_stage });
+  sphereCache = await api(`/api/sphere/data?${qs.toString()}`);
+  const sum = sphereCache.alerts_summary || { critical: 0, warning: 0, target_drift: 0 };
+  document.getElementById("sph-cnt-crit").textContent = sum.critical;
+  document.getElementById("sph-cnt-warn").textContent = sum.warning;
+  document.getElementById("sph-cnt-drift").textContent = sum.target_drift;
+  document.getElementById("sph-cnt-all").textContent = sum.critical + sum.warning + sum.target_drift;
+  renderSphereTable();
+}
+
+function setSphereAlertFilter(level) {
+  sphereAlertFilter = level;
+  renderSphereTable();
+}
+
+function renderSphereTable() {
+  if (!sphereCache) return;
+  const { specs, dates, matrix } = sphereCache;
+  const onlyAlerts = document.getElementById("sph-only-alerts").checked;
+
+  let h1 = `<tr>
+    <th rowspan="2" class="p-2 border border-slate-200 sticky left-0 bg-amber-200 z-30 min-w-[95px]">ITEM</th>
+    <th rowspan="2" class="p-2 border border-slate-200 sticky left-[95px] bg-amber-200 z-30 min-w-[140px]">SPL</th>
+    <th rowspan="2" class="p-2 border border-slate-200 sticky left-[235px] bg-amber-200 z-30 min-w-[72px]">MC</th>
+    <th rowspan="2" class="p-2 border border-slate-200 sticky left-[307px] bg-amber-200 z-30 min-w-[48px]">Needle</th>
+    <th rowspan="2" class="p-2 border border-slate-200 sticky left-[355px] bg-amber-200 z-30 min-w-[58px]">Line</th>
+    <th rowspan="2" class="p-2 border border-slate-200 bg-amber-100 min-w-[90px]">LCL / UCL</th>
+    <th rowspan="2" class="p-2 border border-slate-200 bg-slate-100 min-w-[125px]">LSL_S / TGT / USL_S</th>`;
+  let h2 = `<tr>`;
+  dates.forEach(d => {
+    const dt = new Date(d + "T00:00:00");
+    const lbl = dt.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+    h1 += `<th colspan="2" class="p-1.5 border border-slate-200 bg-amber-200 font-bold whitespace-nowrap">${lbl}</th>`;
+    h2 += `<th class="p-1 border border-slate-200 bg-amber-100 min-w-[56px]">Day</th><th class="p-1 border border-slate-200 bg-amber-100 min-w-[56px]">Night</th>`;
+  });
+  h1 += `</tr>`;
+  h2 += `</tr>`;
+  document.getElementById("sph-thead").innerHTML = h1 + h2;
+
+  const filteredSpecs = specs.filter(sp => {
+    const spMat = matrix[String(sp.id)] || {};
+    const cells = [];
+    dates.forEach(d => ["Day", "Night"].forEach(sh => { if (spMat[d]?.[sh]) cells.push(spMat[d][sh]); }));
+    if (sphereAlertFilter !== "ALL") return cells.some(c => c.status === sphereAlertFilter);
+    if (onlyAlerts) return cells.some(c => c.status !== "OK");
+    return true;
+  });
+
+  document.getElementById("sph-tbody").innerHTML = filteredSpecs.map(sp => {
+    const spMat = matrix[String(sp.id)] || {};
+    const lclUcl = sp.is_one_sided ? `≥ ${sp.lcl ?? '-'}` : `${sp.lcl ?? '-'} ~ ${sp.ucl ?? '-'}`;
+    const sphLim = sp.is_one_sided ? `≥ ${sp.lsl_sphere ?? '-'}` : `${sp.lsl_sphere ?? '-'} / ${sp.target_sphere ?? '-'} / ${sp.usl_sphere ?? '-'}`;
+    let tds = `
+      <td class="p-1.5 border border-slate-200 text-left font-semibold sticky left-0 bg-white z-10">${sp.item}</td>
+      <td class="p-1.5 border border-slate-200 text-left sticky left-[95px] bg-white z-10">${sp.spl}</td>
+      <td class="p-1.5 border border-slate-200 sticky left-[235px] bg-white z-10">${sp.mc}</td>
+      <td class="p-1.5 border border-slate-200 sticky left-[307px] bg-white z-10">${sp.needle || '-'}</td>
+      <td class="p-1.5 border border-slate-200 sticky left-[355px] bg-white z-10">${sp.line}</td>
+      <td class="p-1.5 border border-slate-200 font-mono text-[10px] text-slate-600">${lclUcl}</td>
+      <td class="p-1.5 border border-slate-200 font-mono text-[10px] text-slate-700">${sphLim}</td>`;
+    dates.forEach(d => {
+      ["Day", "Night"].forEach(sh => {
+        const c = spMat[d]?.[sh];
+        if (!c) {
+          tds += `<td class="p-1.5 border border-slate-200"></td>`;
+        } else {
+          let cls = "bg-white text-slate-800 hover:bg-slate-50";
+          if (c.status === "CRITICAL") cls = "bg-[#FEE2E2] text-[#991B1B] font-bold";
+          else if (c.status === "WARNING") cls = "bg-[#FFEDD5] text-[#9A3412] font-bold";
+          else if (c.status === "TARGET_DRIFT") cls = "bg-[#FEF9C3] text-[#854D0E] font-semibold";
+          tds += `<td onclick="openSphereCellModal(${sp.id}, '${d}', '${sh}')" title="${c.message}" class="p-1.5 border border-slate-200 font-mono cursor-pointer hover:ring-2 hover:ring-indigo-400 ${cls}">${c.avg_str}</td>`;
+        }
+      });
+    });
+    return `<tr>${tds}</tr>`;
+  }).join("") || `<tr><td colspan="12" class="p-6 text-slate-400">Không có dòng phù hợp bộ lọc.</td></tr>`;
+}
+
+function openSphereCellModal(specId, dStr, shift) {
+  const sp = (sphereCache?.specs || []).find(x => x.id === specId);
+  const c = sphereCache?.matrix?.[String(specId)]?.[dStr]?.[shift];
+  if (!sp || !c) return;
+  activeSphereCell = { specId, dStr, shift, sp, c };
+  document.getElementById("sph-cell-meta").textContent = `${sp.item} (${sp.line} | ${sp.mc} | ${sp.needle || '-'}) — ${dStr} ${shift}`;
+  document.getElementById("sph-cell-body").innerHTML = `
+    <div><b>AVG:</b> <span class="font-mono font-bold">${c.avg_str}</span> (${c.status})</div>
+    <div><b>Số bản ghi gộp:</b> ${c.record_count} bản ghi (${c.time_slot_count} time_slot) | <b>Min / Max:</b> ${c.min} / ${c.max}</div>
+    <div><b>Spec Sphere:</b> LSL=${sp.lsl_sphere ?? '-'} | Target=${sp.target_sphere ?? '-'} | USL=${sp.usl_sphere ?? '-'} (LCL=${sp.lcl ?? '-'}, UCL=${sp.ucl ?? '-'})</div>
+    <div class="text-slate-700"><b>Chi tiết:</b> ${c.message} (Độ lệch: ${c.deviation})</div>`;
+  document.getElementById("sphere-cell-modal").classList.remove("hidden");
+}
+
+async function openSphereRecordsDrawer() {
+  if (!activeSphereCell) return;
+  document.getElementById("sphere-cell-modal").classList.add("hidden");
+  const { specId, dStr, shift, sp } = activeSphereCell;
+  const stage = document.getElementById("sph-stage").value;
+  const data = await api(`/api/sphere/cell-records?spec_id=${specId}&measure_date=${dStr}&shift=${shift}&data_stage=${stage}`);
+  document.getElementById("sph-rec-subtitle").textContent = `${sp.item} | ${sp.line} | ${sp.mc} | ${sp.needle || '-'} | ${dStr} ${shift}`;
+  const canEdit = getScopePerm() === "edit" || ["admin", "qa_manager"].includes(currentUser?.role);
+  document.getElementById("sph-rec-list").innerHTML = (data.records || []).map(r => `
+    <div class="p-3 rounded-xl border border-[#E2E8F0] space-y-2 bg-slate-50/60">
+      <div class="flex justify-between font-semibold">
+        <span>ID #${r.id} • ${r.time_slot} • ${r.data_stage} ${r.is_manual_edited ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px]">Manual Edited</span>' : ''}</span>
+        <span>${r.status}</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div><label class="text-slate-500">Samples (phân cách bằng dấu phẩy)</label><input id="sph-r-spl-${r.id}" value="${(r.samples || []).join(', ')}" class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl font-mono bg-white" ${canEdit ? '' : 'disabled'} /></div>
+        <div><label class="text-slate-500">Lý do điều chỉnh / xác nhận *</label><input id="sph-r-rsn-${r.id}" placeholder="VD: Nhập nhầm số liệu / Đã kiểm tra lại..." class="w-full mt-0.5 px-2.5 py-1.5 border rounded-xl bg-white" ${canEdit ? '' : 'disabled'} /></div>
+      </div>
+      ${canEdit ? `<div class="flex justify-end gap-2">
+        <button onclick="saveSphereRecordEdit(${r.id}, true)" class="px-3 py-1 bg-slate-200 hover:bg-slate-300 rounded-lg font-semibold">Xác nhận giữ nguyên</button>
+        <button onclick="saveSphereRecordEdit(${r.id}, false)" class="px-3 py-1 bg-[#4F46E5] hover:bg-indigo-700 text-white rounded-lg font-semibold">Lưu điều chỉnh &amp; Tính lại</button>
+      </div>` : ''}
+    </div>`).join("") || `<div class="p-4 text-slate-400">Không tìm thấy bản ghi gốc.</div>`;
+  document.getElementById("sphere-records-modal").classList.remove("hidden");
+}
+
+async function saveSphereRecordEdit(recId, ackOnly) {
+  const reason = document.getElementById(`sph-r-rsn-${recId}`).value.trim();
+  if (!reason) return alert("Vui lòng nhập lý do điều chỉnh / xác nhận!");
+  const raw = document.getElementById(`sph-r-spl-${recId}`).value;
+  const samples = raw.split(",").map(x => x.trim()).filter(Boolean);
+  try {
+    await api(`/api/sphere/records/${recId}`, { method: "PUT", body: JSON.stringify({ samples, acknowledge_only: ackOnly, reason }) });
+    document.getElementById("sphere-records-modal").classList.add("hidden");
+    await loadSphereData();
+  } catch (err) { alert(err.message); }
+}
+
+async function openSphereSpecsModal() {
+  const model = document.getElementById("sph-model").value || "SO1C34";
+  const data = await api(`/api/sphere/specs?model=${encodeURIComponent(model)}`);
+  document.getElementById("sph-specs-tbody").innerHTML = (data.specs || []).map(s => `
+    <tr>
+      <td class="p-1.5">${s.line}</td><td class="p-1.5 font-semibold">${s.item}</td><td class="p-1.5">${s.mc}</td><td class="p-1.5">${s.needle || '-'}</td>
+      <td class="p-1"><input id="ss-lcl-${s.id}" type="number" step="any" value="${s.lcl ?? ''}" class="w-16 px-1.5 py-1 border rounded" /></td>
+      <td class="p-1"><input id="ss-ucl-${s.id}" type="number" step="any" value="${s.ucl ?? ''}" class="w-16 px-1.5 py-1 border rounded" /></td>
+      <td class="p-1"><input id="ss-lsls-${s.id}" type="number" step="any" value="${s.lsl_sphere ?? ''}" class="w-16 px-1.5 py-1 border rounded" /></td>
+      <td class="p-1"><input id="ss-tgts-${s.id}" type="number" step="any" value="${s.target_sphere ?? ''}" class="w-16 px-1.5 py-1 border rounded" /></td>
+      <td class="p-1"><input id="ss-usls-${s.id}" type="number" step="any" value="${s.usl_sphere ?? ''}" class="w-16 px-1.5 py-1 border rounded" /></td>
+      <td class="p-1"><input id="ss-wpct-${s.id}" type="number" step="any" value="${s.target_warn_pct ?? 20}" class="w-12 px-1.5 py-1 border rounded" /></td>
+      <td class="p-1 whitespace-nowrap space-x-1">
+        <button onclick="saveSphereSpecRow(${s.id})" class="px-2 py-1 bg-[#4F46E5] text-white rounded font-semibold">Lưu</button>
+        <button onclick="bulkApplySphereItem(${s.id}, '${s.model}', '${s.item}', '${s.mc}')" class="px-2 py-1 bg-slate-700 text-white rounded font-semibold" title="Áp dụng cho cả 5 Line">5 Line</button>
+      </td>
+    </tr>`).join("");
+  document.getElementById("sphere-specs-modal").classList.remove("hidden");
+}
+
+function _readSphereRowPayload(id) {
+  const num = elId => { const v = document.getElementById(elId).value; return v === "" ? null : parseFloat(v); };
+  return {
+    lcl: num(`ss-lcl-${id}`), ucl: num(`ss-ucl-${id}`),
+    lsl_sphere: num(`ss-lsls-${id}`), target_sphere: num(`ss-tgts-${id}`), usl_sphere: num(`ss-usls-${id}`),
+    target_warn_pct: num(`ss-wpct-${id}`) ?? 20, target_warn_enabled: 1,
+  };
+}
+async function saveSphereSpecRow(id) {
+  try {
+    await api(`/api/sphere/specs/${id}`, { method: "PUT", body: JSON.stringify(_readSphereRowPayload(id)) });
+    alert("Đã lưu Sphere Spec!"); loadSphereData();
+  } catch (err) { alert(err.message); }
+}
+async function bulkApplySphereItem(id, model, item, mc) {
+  try {
+    const res = await api("/api/sphere/specs/bulk-item", { method: "POST", body: JSON.stringify({ ..._readSphereRowPayload(id), model, item, mc }) });
+    alert(`Đã áp dụng cho ${res.updated} dòng (5 Line)!`); openSphereSpecsModal(); loadSphereData();
+  } catch (err) { alert(err.message); }
+}
+async function autoCalcSphereSpecs() {
+  const pf = prompt("Nhập hệ số Push Test (mặc định 0.3 => LCL = LSL * 1.3):", "0.3");
+  if (pf === null) return;
+  try {
+    const res = await api("/api/sphere/specs/auto-calc", { method: "POST", body: JSON.stringify({ model: document.getElementById("sph-model").value || "SO1C34", push_factor: parseFloat(pf) || 0.3 }) });
+    alert(`Đã tự động tính lại ${res.updated} dòng Spec Sphere!`); openSphereSpecsModal(); loadSphereData();
+  } catch (err) { alert(err.message); }
+}
+function exportSphereExcel() {
+  const qs = new URLSearchParams({
+    model: document.getElementById("sph-model").value || "SO1C34",
+    from_date: document.getElementById("sph-from").value,
+    to_date: document.getElementById("sph-to").value,
+    line: document.getElementById("sph-line").value,
+    data_stage: document.getElementById("sph-stage").value,
+    include_alerts: document.getElementById("sph-inc-alerts").checked ? "true" : "false",
+  });
+  window.location.href = `/api/sphere/export?${qs.toString()}`;
 }
 
 checkSession();
