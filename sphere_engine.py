@@ -17,35 +17,75 @@ def _q3(d: Decimal) -> Decimal:
 
 
 def _norm_mc(mc: str) -> str:
+    import re
     s = (mc or "").strip()
-    if s.upper().startswith("MC#"):
-        return "MC" + s[3:].strip()
+    if not s:
+        return ""
+    if "(x1)" in s.lower():
+        return "MC1 (X1)"
+    if "(x2)" in s.lower():
+        return "MC1 (X2)"
+    m = re.match(r"^(?:mc\s*#?\s*)?(\d+)$", s, re.IGNORECASE)
+    if m:
+        return f"MC{int(m.group(1))}"
     return s
+
+
+def _norm_line(ln: str) -> str:
+    import re
+    s = (ln or "").strip()
+    m = re.match(r"^(?:line\s*)?(\d+)$", s, re.IGNORECASE)
+    if m:
+        return f"Line {int(m.group(1))}"
+    return s
+
+
+def _norm_needle(nd: str) -> str:
+    import re
+    s = (nd or "").strip()
+    if not s:
+        return ""
+    m = re.match(r"^(?:kim\s*|#)?(\d+)$", s, re.IGNORECASE)
+    if m:
+        return f"#{int(m.group(1))}"
+    return s
+
+
+def _norm_shift(sh: str) -> str:
+    s = (sh or "").strip().lower()
+    if "night" in s:
+        return "Night"
+    return "Day"
 
 
 def match_record_to_sphere_spec(rec: Dict[str, Any], sp: Dict[str, Any]) -> bool:
     """Match a monitoring_records row to a sphere_specs row with strict name normalization."""
-    if (rec.get("line") or "").strip() != (sp.get("line") or "").strip():
+    if _norm_line(rec.get("line") or "") != _norm_line(sp.get("line") or ""):
         return False
 
     rec_item = (rec.get("item") or "").strip()
     rec_proc = (rec.get("process") or "").strip()
     rec_mc = _norm_mc(rec.get("machine") or "")
-    rec_nd = (rec.get("needle") or "").strip()
+    rec_nd = _norm_needle(rec.get("needle") or "")
 
     mon_key = (sp.get("monitoring_process_key") or "").strip()
     sp_mc = _norm_mc(sp.get("mc") or "")
-    sp_nd = (sp.get("needle") or "").strip()
+    sp_nd = _norm_needle(sp.get("needle") or "")
+
+    # Strip trailing "(Bond Weight)" / "(Push Test)" if present in process name
+    rec_proc_clean = rec_proc.split("(")[0].strip() if rec_proc.lower().endswith(("(bond weight)", "(grease weight)", "(push test)")) else rec_proc
 
     if sp.get("is_one_sided"):
         # Push Test: match item == 'Push Test' & process == mon_key (ignore machine/needle)
-        return rec_item.lower() == "push test" and rec_proc.lower() == mon_key.lower()
+        return rec_item.lower() == "push test" and (
+            rec_proc.lower() == mon_key.lower() or rec_proc_clean.lower() == mon_key.lower()
+        )
 
     # Bond / Grease (2-sided)
     if rec_item.lower() == "push test":
         return False
 
-    proc_matched = rec_proc.lower() == mon_key.lower()
+    proc_matched = rec_proc.lower() == mon_key.lower() or rec_proc_clean.lower() == mon_key.lower()
     if not proc_matched and mon_key in ("Hook (X1)", "Hook (X2)") and rec_proc.lower() == "hook cover":
         proc_matched = True
     if not proc_matched:
@@ -167,18 +207,19 @@ def compute_sphere_matrix(
     from_date: str,
     to_date: str,
     line_filter: str = "ALL",
-    stage_filter: str = "AFTER",
+    stage_filter: str = "ALL",
 ) -> Dict[str, Any]:
     """
     Aggregate AVG by (measure_date, model, line, item/process, machine, needle, shift)
     directly from monitoring_records (independent of measurements table).
+    When stage_filter == 'ALL', prefers AFTER if present for a cell and falls back to BEFORE.
     """
     dates = _date_range_list(from_date, to_date)
     spec_sql = "SELECT * FROM sphere_specs WHERE model = ?"
     spec_params: List[Any] = [model]
     if line_filter and line_filter != "ALL":
         spec_sql += " AND line = ?"
-        spec_params.append(line_filter)
+        spec_params.append(_norm_line(line_filter))
     spec_sql += " ORDER BY sort_order ASC, id ASC"
     specs = [dict(r) for r in conn.execute(spec_sql, spec_params).fetchall()]
 
@@ -186,41 +227,53 @@ def compute_sphere_matrix(
     rec_sql = """
         SELECT mr.*
         FROM monitoring_records mr
-        JOIN monitoring_dataset_versions dv ON mr.dataset_version_id = dv.id
         WHERE mr.model = ? AND mr.measure_date >= ? AND mr.measure_date <= ?
     """
     rec_params: List[Any] = [model, dates[0], dates[-1]]
     if line_filter and line_filter != "ALL":
         rec_sql += " AND mr.line = ?"
-        rec_params.append(line_filter)
-    stg = (stage_filter or "AFTER").upper()
+        rec_params.append(_norm_line(line_filter))
+    stg = (stage_filter or "ALL").upper()
     if stg in ("BEFORE", "AFTER"):
-        rec_sql += " AND mr.data_stage = ?"
+        rec_sql += " AND UPPER(COALESCE(mr.data_stage, 'BEFORE')) = ?"
         rec_params.append(stg)
     rec_sql += " ORDER BY mr.measure_date ASC, mr.id ASC"
     mon_rows = [dict(r) for r in conn.execute(rec_sql, rec_params).fetchall()]
 
-    # If AFTER requested and empty, keep empty (do not silently fall back unless ALL)
-    # Group samples per (spec_id, measure_date, shift) ignoring time_slot
-    buckets: Dict[Tuple[int, str, str], Dict[str, Any]] = {}
+    # Group samples per (spec_id, measure_date, shift) ignoring time_slot; track BEFORE vs AFTER separately
+    buckets_by_stage: Dict[Tuple[int, str, str, str], Dict[str, Any]] = {}
+    matched_records = 0
     for rec in mon_rows:
         samples = extract_samples(rec, use_after=False, as_decimal=True)
         if not samples:
             continue
         m_date = rec["measure_date"]
-        shift = (rec.get("shift") or "Day").strip()
+        shift = _norm_shift(rec.get("shift") or "Day")
         ts = (rec.get("time_slot") or "").strip()
+        rec_stg = (rec.get("data_stage") or "BEFORE").strip().upper()
         for sp in specs:
             if match_record_to_sphere_spec(rec, sp):
-                key = (sp["id"], m_date, shift)
-                if key not in buckets:
-                    buckets[key] = {"vals": [], "rec_ids": set(), "time_slots": set(), "manual_edited": False}
-                buckets[key]["vals"].extend(samples)
-                buckets[key]["rec_ids"].add(rec["id"])
+                matched_records += 1
+                key = (sp["id"], m_date, shift, rec_stg)
+                if key not in buckets_by_stage:
+                    buckets_by_stage[key] = {"vals": [], "rec_ids": set(), "time_slots": set(), "manual_edited": False}
+                buckets_by_stage[key]["vals"].extend(samples)
+                buckets_by_stage[key]["rec_ids"].add(rec["id"])
                 if ts:
-                    buckets[key]["time_slots"].add(ts)
+                    buckets_by_stage[key]["time_slots"].add(ts)
                 if rec.get("is_manual_edited") == 1:
-                    buckets[key]["manual_edited"] = True
+                    buckets_by_stage[key]["manual_edited"] = True
+
+    # Resolve effective bucket per (spec_id, measure_date, shift): prefer AFTER when stage_filter == 'ALL'
+    buckets: Dict[Tuple[int, str, str], Dict[str, Any]] = {}
+    cell_keys = set((sp_id, md, sh) for (sp_id, md, sh, _) in buckets_by_stage.keys())
+    for sp_id, md, sh in cell_keys:
+        if stg == "ALL":
+            bkt = buckets_by_stage.get((sp_id, md, sh, "AFTER")) or buckets_by_stage.get((sp_id, md, sh, "BEFORE"))
+        else:
+            bkt = buckets_by_stage.get((sp_id, md, sh, stg))
+        if bkt:
+            buckets[(sp_id, md, sh)] = bkt
 
     matrix: Dict[str, Dict[str, Dict[str, Any]]] = {}
     alerts_summary = {"critical": 0, "warning": 0, "target_drift": 0}
@@ -276,6 +329,12 @@ def compute_sphere_matrix(
         "matrix": matrix,
         "alerts_summary": alerts_summary,
         "alerts_list": alerts_list,
+        "debug_counts": {
+            "monitoring_rows_in_range": len(mon_rows),
+            "matched_records": matched_records,
+            "cells_populated": len(buckets),
+            "stage_filter": stg,
+        },
     }
 
 

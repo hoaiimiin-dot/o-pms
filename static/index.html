@@ -695,9 +695,9 @@
               <div>
                 <label class="block text-slate-500 mb-1">Giai đoạn</label>
                 <select id="sph-stage" onchange="loadSphereData()" class="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-xl bg-white">
-                  <option value="AFTER" selected>AFTER (Mặc định)</option>
+                  <option value="ALL" selected>ALL (Ưu tiên AFTER, tự lấy BEFORE)</option>
                   <option value="BEFORE">BEFORE</option>
-                  <option value="ALL">ALL</option>
+                  <option value="AFTER">AFTER</option>
                 </select>
               </div>
               <label class="flex items-center gap-2 px-3 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 cursor-pointer">
@@ -1164,7 +1164,7 @@ const I18N = {
     plan_grid_title: "일일 가동 계획 매트릭스 (Quick Grid)", plan_dl_tpl: "↓ Plan 양식", plan_export: "↓ Plan 내보내기", plan_import: "↑ Plan 업로드",
     plan_from: "시작일", plan_to: "종료일", plan_note_lbl: "비고", plan_select_all: "전체 선택", plan_clear_all: "전체 해제", plan_save_btn: "Plan 저장",
     plan_copy_title: "이전 일/주 Plan 복사", plan_copy_btn: "Plan 복사", plan_alerts_title: "Plan 대비 PQC 미입력 경고",
-    nav_improvements: "개선 관리 (8D)", nav_spc: "SPC 통계 분석", nav_reports: "고객 보고서", nav_settings: "시스템 설정",
+    nav_improvements: "개선 관리 (8D)", nav_spc: "SPC 통계 분석", nav_sphere: "Sphere", nav_reports: "고객 보고서", nav_settings: "시스템 설정",
     imp_title: "개선 프로젝트 및 증빙 관리", rep_title: "고객 보고서 워크플로우 (Draft → Released)", set_title: "시스템 설정 (관리자 전용)"
   }
 };
@@ -1286,10 +1286,10 @@ function switchTab(tab) {
   const titleMap = {
     overview: "nav_dashboard", daily: "nav_daily", checklist: "nav_checklist", entry: "nav_entry",
     specs: "nav_specs", users: "nav_users", improvements: "nav_improvements", spc: "nav_spc",
-    reports: "nav_reports", settings: "nav_settings"
+    sphere: "nav_sphere", reports: "nav_reports", settings: "nav_settings"
   };
   document.getElementById("header-page-title").textContent = t(titleMap[tab] || "nav_dashboard");
-  ["overview", "daily", "checklist", "entry", "specs", "users", "improvements", "spc", "reports", "settings"].forEach(tName => {
+  ["overview", "daily", "checklist", "entry", "specs", "users", "improvements", "spc", "sphere", "reports", "settings"].forEach(tName => {
     const pane = document.getElementById(`tab-${tName}`);
     if (pane) pane.classList.toggle("hidden", tName !== tab);
     const btn = document.getElementById(`nav-${tName}`);

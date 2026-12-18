@@ -3307,7 +3307,7 @@ def get_sphere_data(
     from_date: str = Query("2026-12-01"),
     to_date: str = Query("2026-12-31"),
     line: str = Query("ALL"),
-    data_stage: str = Query("AFTER"),
+    data_stage: str = Query("ALL"),
     user=Depends(get_current_user),
 ):
     require_scope_perm(user, "customer", "view")
@@ -3428,7 +3428,7 @@ def get_sphere_cell_records(
     spec_id: int = Query(...),
     measure_date: str = Query(...),
     shift: str = Query("Day"),
-    data_stage: str = Query("AFTER"),
+    data_stage: str = Query("ALL"),
     user=Depends(get_current_user),
 ):
     require_scope_perm(user, "customer", "view")
@@ -3441,7 +3441,7 @@ def get_sphere_cell_records(
 
     sql = "SELECT * FROM monitoring_records WHERE model = ? AND measure_date = ? AND shift = ? AND line = ?"
     params: List[Any] = [sp["model"], measure_date, shift, sp["line"]]
-    stg = (data_stage or "AFTER").upper()
+    stg = (data_stage or "ALL").upper()
     if stg in ("BEFORE", "AFTER"):
         sql += " AND data_stage = ?"
         params.append(stg)
@@ -3534,7 +3534,7 @@ def export_sphere_xlsx(
     from_date: str = Query("2026-12-01"),
     to_date: str = Query("2026-12-31"),
     line: str = Query("ALL"),
-    data_stage: str = Query("AFTER"),
+    data_stage: str = Query("ALL"),
     include_alerts: bool = Query(False),
     user=Depends(get_current_user),
 ):
