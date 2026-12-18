@@ -514,50 +514,54 @@ def init_db():
     )
     """)
 
+    # 29 rows per Line in exact Sphere.xlsx new standard order:
+    # Bond Weight (1..6) -> Grease Weight (7..9) -> Push Test (10..15)
+    per_line_template = [
+        # (item, process, spl, mc, needle, mon_key, map_rule, lcl, ucl, lsl_s, tgt_s, usl_s, lsl, tgt, usl, r_spec, is_one_sided)
+        # Bond Weight
+        ("Bond Weight", "Lens Holder Magnet X,Y", "Lens Holder Bond Auto", "MC1", "#1", "Lens Holder Magnet X,Y", "Bond Weight|Lens Holder Magnet X,Y", 0.48, 0.56, 0.43, 0.52, 0.61, 0.42, 0.52, 0.62, 0.1, 0),
+        ("Bond Weight", "Lens Holder Magnet X,Y", "Lens Holder Bond Auto", "MC1", "#2", "Lens Holder Magnet X,Y", "Bond Weight|Lens Holder Magnet X,Y", 0.48, 0.56, 0.43, 0.52, 0.61, 0.42, 0.52, 0.62, 0.1, 0),
+        ("Bond Weight", "FPCB", "FPCB Bond", "MC1", "#1", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
+        ("Bond Weight", "FPCB", "FPCB Bond", "MC1", "#2", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
+        ("Bond Weight", "FPCB", "FPCB Bond", "MC2", "#1", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
+        ("Bond Weight", "FPCB", "FPCB Bond", "MC2", "#2", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
+        ("Bond Weight", "Carrier Magnet AF", "Magnet AF Bonding", "MC1", "#1", "Carrier Magnet AF", "Bond Weight|Carrier Magnet AF", 0.58, 0.66, 0.53, 0.62, 0.71, 0.52, 0.62, 0.72, 0.1, 0),
+        ("Bond Weight", "Hook (X1)", "Hook X1", "MC1 (X1)", "#1", "Hook (X1)", "Bond Weight|Hook (X1)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
+        ("Bond Weight", "Hook (X1)", "Hook X1", "MC1 (X1)", "#2", "Hook (X1)", "Bond Weight|Hook (X1)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
+        ("Bond Weight", "Hook (X2)", "Hook X2", "MC1 (X2)", "#1", "Hook (X2)", "Bond Weight|Hook (X2)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
+        ("Bond Weight", "Hook (X2)", "Hook X2", "MC1 (X2)", "#2", "Hook (X2)", "Bond Weight|Hook (X2)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
+        ("Bond Weight", "Shield Can", "Shield Can Sealing", "MC1", "#1", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
+        ("Bond Weight", "Shield Can", "Shield Can Sealing", "MC1", "#2", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
+        ("Bond Weight", "Shield Can", "Shield Can Sealing", "MC2", "#1", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
+        ("Bond Weight", "Shield Can", "Shield Can Sealing", "MC2", "#2", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
+        ("Bond Weight", "Shield Can", "Shield Can Sealing", "MC3", "#1", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
+        ("Bond Weight", "Shield Can", "Shield Can Sealing", "MC3", "#2", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
+        # Grease Weight
+        ("Grease Weight", "Grease OIS (AF Carrier)", "AF Carrier Grease", "MC1", "#1", "Grease OIS (AF Carrier)", "Grease Weight|Grease OIS (AF Carrier)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
+        ("Grease Weight", "Grease OIS (AF Carrier)", "AF Carrier Grease", "MC2", "#1", "Grease OIS (AF Carrier)", "Grease Weight|Grease OIS (AF Carrier)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
+        ("Grease Weight", "Grease OIS (Ball Guider)", "Ball Guide Grease", "MC1", "#1", "Grease OIS (Ball Guider)", "Grease Weight|Grease OIS (Ball Guider)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
+        ("Grease Weight", "Grease OIS (Ball Guider)", "Ball Guide Grease", "MC2", "#1", "Grease OIS (Ball Guider)", "Grease Weight|Grease OIS (Ball Guider)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
+        ("Grease Weight", "Grease AF (Sub1)", "Housing Grease", "MC1", "#1", "Grease AF (Sub1)", "Grease Weight|Grease AF (Sub1)", 0.48, 0.52, 0.455, 0.5, 0.545, 0.45, 0.5, 0.55, 0.05, 0),
+        ("Grease Weight", "Grease AF (Sub1)", "Housing Grease", "MC2", "#1", "Grease AF (Sub1)", "Grease Weight|Grease AF (Sub1)", 0.48, 0.52, 0.455, 0.5, 0.545, 0.45, 0.5, 0.55, 0.05, 0),
+        # Push Test (1-sided, Needle='')
+        ("Push Test", "Magnet X", "Magnet Push X", "MC1", "", "LH Magnet X", "Push Test|LH Magnet X", 1.95, None, 1.5, None, None, 1.5, None, None, None, 1),
+        ("Push Test", "Magnet Y", "Magnet Push Y", "MC1", "", "LH Magnet Y", "Push Test|LH Magnet Y", 1.95, None, 1.5, None, None, 1.5, None, None, None, 1),
+        ("Push Test", "FPCB AF", "FPCB Push Test(AF)", "MC1", "", "FPCB AF", "Push Test|FPCB AF", 0.65, None, 0.5, None, None, 0.5, None, None, None, 1),
+        ("Push Test", "FPCB X", "FPCB X Push Test", "MC1", "", "FPCB X", "Push Test|FPCB X", 0.65, None, 0.5, None, None, 0.5, None, None, None, 1),
+        ("Push Test", "FPCB Y", "FPCB Y Push Test", "MC1", "", "FPCB Y", "Push Test|FPCB Y", 0.65, None, 0.5, None, None, 0.5, None, None, None, 1),
+        ("Push Test", "Shield Can", "Shield Can Push Test", "MC1", "", "Shield Can", "Push Test|Shield Can", 9.1, None, 7.0, None, None, 7.0, None, None, None, 1),
+    ]
+
     if _scalar(conn.execute("SELECT COUNT(*) FROM sphere_specs").fetchone()) == 0:
         now = datetime.now().isoformat(timespec="seconds")
-        # 29 rows per Line (23 Bond/Grease + 6 Push Test) x 5 Lines = 145 rows
-        per_line_template = [
-            # (item, spl, mc, needle, mon_key, map_rule, lcl, ucl, lsl_s, tgt_s, usl_s, lsl, tgt, usl, r_spec, is_one_sided)
-            ("Magnet X,Y", "Lens Holder Bond Auto", "MC1", "#1", "Lens Holder Magnet X,Y", "Bond Weight|Lens Holder Magnet X,Y", 0.48, 0.56, 0.43, 0.52, 0.61, 0.42, 0.52, 0.62, 0.1, 0),
-            ("Magnet X,Y", "Lens Holder Bond Auto", "MC1", "#2", "Lens Holder Magnet X,Y", "Bond Weight|Lens Holder Magnet X,Y", 0.48, 0.56, 0.43, 0.52, 0.61, 0.42, 0.52, 0.62, 0.1, 0),
-            ("FPCB", "FPCB Bond", "MC1", "#1", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
-            ("FPCB", "FPCB Bond", "MC1", "#2", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
-            ("FPCB", "FPCB Bond", "MC2", "#1", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
-            ("FPCB", "FPCB Bond", "MC2", "#2", "FPCB", "Bond Weight|FPCB", 1.852, 2.108, 1.692, 1.98, 2.268, 1.66, 1.98, 2.3, 0.32, 0),
-            ("Grease AF", "AF Carrier Grease", "MC1", "#1", "Grease OIS (AF Carrier)", "Grease Weight|Grease OIS (AF Carrier)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
-            ("Grease AF", "AF Carrier Grease", "MC2", "#1", "Grease OIS (AF Carrier)", "Grease Weight|Grease OIS (AF Carrier)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
-            ("Grease BG", "Ball Guide Grease", "MC1", "#1", "Grease OIS (Ball Guider)", "Grease Weight|Grease OIS (Ball Guider)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
-            ("Grease BG", "Ball Guide Grease", "MC2", "#1", "Grease OIS (Ball Guider)", "Grease Weight|Grease OIS (Ball Guider)", 0.0966, 0.1134, 0.0861, 0.105, 0.1239, 0.084, 0.105, 0.126, 0.021, 0),
-            ("Magnet AF", "Magnet AF Bonding", "MC1", "#1", "Carrier Magnet AF", "Bond Weight|Carrier Magnet AF", 0.58, 0.66, 0.53, 0.62, 0.71, 0.52, 0.62, 0.72, 0.1, 0),
-            ("Hook", "Hook X1", "MC1 (X1)", "#1", "Hook (X1)", "Bond Weight|Hook (X1)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
-            ("Hook", "Hook X1", "MC1 (X1)", "#2", "Hook (X1)", "Bond Weight|Hook (X1)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
-            ("Hook", "Hook X2", "MC1 (X2)", "#1", "Hook (X2)", "Bond Weight|Hook (X2)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
-            ("Hook", "Hook X2", "MC1 (X2)", "#2", "Hook (X2)", "Bond Weight|Hook (X2)|Hook Cover", 0.46, 0.52, 0.4225, 0.49, 0.5575, 0.415, 0.49, 0.565, 0.075, 0),
-            ("Grease HS AF", "Housing Grease", "MC1", "#1", "Grease AF (Sub1)", "Grease Weight|Grease AF (Sub1)", 0.48, 0.52, 0.455, 0.5, 0.545, 0.45, 0.5, 0.55, 0.05, 0),
-            ("Grease HS AF", "Housing Grease", "MC2", "#1", "Grease AF (Sub1)", "Grease Weight|Grease AF (Sub1)", 0.48, 0.52, 0.455, 0.5, 0.545, 0.45, 0.5, 0.55, 0.05, 0),
-            ("Shield Can", "Shield Can Sealing", "MC1", "#1", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
-            ("Shield Can", "Shield Can Sealing", "MC1", "#2", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
-            ("Shield Can", "Shield Can Sealing", "MC2", "#1", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
-            ("Shield Can", "Shield Can Sealing", "MC2", "#2", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
-            ("Shield Can", "Shield Can Sealing", "MC3", "#1", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
-            ("Shield Can", "Shield Can Sealing", "MC3", "#2", "Shield Can", "Bond Weight|Shield Can", 5.76, 6.24, 5.46, 6.0, 6.54, 5.4, 6.0, 6.6, 0.6, 0),
-            # 6 Push Test rows (1-sided, Needle='')
-            ("Magnet X", "Magnet Push X", "MC1", "", "LH Magnet X", "Push Test|LH Magnet X", 1.95, None, 1.5, None, None, 1.5, None, None, None, 1),
-            ("Magnet Y", "Magnet Push Y", "MC1", "", "LH Magnet Y", "Push Test|LH Magnet Y", 1.95, None, 1.5, None, None, 1.5, None, None, None, 1),
-            ("FPCB AF", "FPCB Push Test(AF)", "MC1", "", "FPCB AF", "Push Test|FPCB AF", 0.65, None, 0.5, None, None, 0.5, None, None, None, 1),
-            ("FPCB X", "FPCB X Push Test", "MC1", "", "FPCB X", "Push Test|FPCB X", 0.65, None, 0.5, None, None, 0.5, None, None, None, 1),
-            ("FPCB Y", "FPCB Y Push Test", "MC1", "", "FPCB Y", "Push Test|FPCB Y", 0.65, None, 0.5, None, None, 0.5, None, None, None, 1),
-            ("Shield Can", "Shield Can Push Test", "MC1", "", "Shield Can", "Push Test|Shield Can", 9.1, None, 7.0, None, None, 7.0, None, None, None, 1),
-        ]
         sphere_seed_rows = []
         sort_idx = 1
         for ln_num in range(1, 6):
             ln_name = f"Line {ln_num}"
             for tpl in per_line_template:
-                it, spl, mc, nd, mkey, mrule, lcl, ucl, lsl_s, tgt_s, usl_s, lsl, tgt, usl, rsp, one_s = tpl
+                it, pr, spl, mc, nd, mkey, mrule, lcl, ucl, lsl_s, tgt_s, usl_s, lsl, tgt, usl, rsp, one_s = tpl
                 sphere_seed_rows.append((
-                    "MAIN", "SO1C34", "MEASUREMENT", it, spl, mc, nd, ln_name, sort_idx,
+                    "MAIN", "SO1C34", pr, it, spl, mc, nd, ln_name, sort_idx,
                     mkey, mrule, lcl, ucl, lsl_s, tgt_s, usl_s, lsl, tgt, usl, 80, 1, rsp, 20, 1, one_s, "system@o-pms.local", now
                 ))
                 sort_idx += 1
@@ -571,6 +575,24 @@ def init_db():
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             sphere_seed_rows,
+        )
+    elif _scalar(conn.execute("SELECT COUNT(*) FROM sphere_specs WHERE process='MEASUREMENT'").fetchone()) > 0:
+        # Auto-upgrade v1 sphere_specs rows in-place to Sphere.xlsx standard (D=ITEM, E=Process)
+        upd_rows = []
+        sort_idx = 1
+        for ln_num in range(1, 6):
+            ln_name = f"Line {ln_num}"
+            for tpl in per_line_template:
+                it, pr, spl, mc, nd, mkey, mrule, *_ = tpl
+                upd_rows.append((it, pr, sort_idx, mkey, mrule, "SO1C34", ln_name, spl, mc, nd))
+                sort_idx += 1
+        conn.executemany(
+            """
+            UPDATE sphere_specs
+            SET item=?, process=?, sort_order=?, monitoring_process_key=?, mapping_rule=?
+            WHERE model=? AND line=? AND spl=? AND mc=? AND needle=?
+            """,
+            upd_rows,
         )
 
     conn.execute("""

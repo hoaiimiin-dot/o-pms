@@ -727,6 +727,9 @@
             </button>
           </div>
 
+          <!-- UNMAPPED MONITORING RECORDS WARNING -->
+          <div id="sph-unmapped-banner" class="hidden p-card p-3 border-l-4 border-l-[#F59E0B] bg-[#FFFBEB] text-[#92400E] text-xs space-y-1"></div>
+
           <!-- SPHERE MATRIX TABLE -->
           <div class="p-card overflow-hidden">
             <div class="overflow-x-auto max-h-[68vh]">
@@ -2694,6 +2697,18 @@ async function loadSphereData() {
   document.getElementById("sph-cnt-warn").textContent = sum.warning;
   document.getElementById("sph-cnt-drift").textContent = sum.target_drift;
   document.getElementById("sph-cnt-all").textContent = sum.critical + sum.warning + sum.target_drift;
+
+  const uBanner = document.getElementById("sph-unmapped-banner");
+  if (uBanner) {
+    const uCnt = sphereCache.unmapped_count || 0;
+    if (uCnt > 0) {
+      const uList = (sphereCache.unmapped_items || []).map(u => `<span class="inline-block px-2 py-0.5 rounded bg-amber-100 mr-1.5 mb-1">${u.item} | ${u.process} | ${u.line} | ${u.machine || '-'} | ${u.needle || '-'} (${u.count})</span>`).join("");
+      uBanner.innerHTML = `<div class="font-bold">⚠️ Có ${uCnt} dòng Data Monitoring chưa ánh xạ vào Sphere:</div><div class="text-[11px]">${uList}</div>`;
+      uBanner.classList.remove("hidden");
+    } else {
+      uBanner.classList.add("hidden");
+    }
+  }
   renderSphereTable();
 }
 
@@ -2709,7 +2724,8 @@ function renderSphereTable() {
 
   let h1 = `<tr>
     <th rowspan="2" class="p-2 border border-slate-200 sticky left-0 bg-amber-200 z-30 min-w-[95px]">ITEM</th>
-    <th rowspan="2" class="p-2 border border-slate-200 sticky left-[95px] bg-amber-200 z-30 min-w-[140px]">SPL</th>
+    <th rowspan="2" class="p-2 border border-slate-200 sticky left-[95px] bg-amber-200 z-30 min-w-[140px]">Process</th>
+    <th rowspan="2" class="p-2 border border-slate-200 bg-amber-200 min-w-[130px]">SPL</th>
     <th rowspan="2" class="p-2 border border-slate-200 sticky left-[235px] bg-amber-200 z-30 min-w-[72px]">MC</th>
     <th rowspan="2" class="p-2 border border-slate-200 sticky left-[307px] bg-amber-200 z-30 min-w-[48px]">Needle</th>
     <th rowspan="2" class="p-2 border border-slate-200 sticky left-[355px] bg-amber-200 z-30 min-w-[58px]">Line</th>
@@ -2741,7 +2757,8 @@ function renderSphereTable() {
     const sphLim = sp.is_one_sided ? `≥ ${sp.lsl_sphere ?? '-'}` : `${sp.lsl_sphere ?? '-'} / ${sp.target_sphere ?? '-'} / ${sp.usl_sphere ?? '-'}`;
     let tds = `
       <td class="p-1.5 border border-slate-200 text-left font-semibold sticky left-0 bg-white z-10">${sp.item}</td>
-      <td class="p-1.5 border border-slate-200 text-left sticky left-[95px] bg-white z-10">${sp.spl}</td>
+      <td class="p-1.5 border border-slate-200 text-left font-medium sticky left-[95px] bg-white z-10">${sp.process}</td>
+      <td class="p-1.5 border border-slate-200 text-left text-slate-600">${sp.spl}</td>
       <td class="p-1.5 border border-slate-200 sticky left-[235px] bg-white z-10">${sp.mc}</td>
       <td class="p-1.5 border border-slate-200 sticky left-[307px] bg-white z-10">${sp.needle || '-'}</td>
       <td class="p-1.5 border border-slate-200 sticky left-[355px] bg-white z-10">${sp.line}</td>
@@ -2770,12 +2787,14 @@ function openSphereCellModal(specId, dStr, shift) {
   const c = sphereCache?.matrix?.[String(specId)]?.[dStr]?.[shift];
   if (!sp || !c) return;
   activeSphereCell = { specId, dStr, shift, sp, c };
-  document.getElementById("sph-cell-meta").textContent = `${sp.item} (${sp.line} | ${sp.mc} | ${sp.needle || '-'}) — ${dStr} ${shift}`;
+  document.getElementById("sph-cell-meta").textContent = `${sp.item} | ${sp.process} | ${sp.line} | ${sp.mc} | ${sp.needle || '-'} | ${dStr} | ${shift}`;
+  const tsList = (c.time_slot_details || []).map(td => `<div class="flex justify-between font-mono text-[11px] bg-white px-2 py-1 rounded border border-slate-200"><span>${td.time_slot} (${td.data_stage})</span><span>[${(td.samples || []).join(", ")}]</span></div>`).join("");
   document.getElementById("sph-cell-body").innerHTML = `
     <div><b>AVG:</b> <span class="font-mono font-bold">${c.avg_str}</span> (${c.status})</div>
-    <div><b>Số bản ghi gộp:</b> ${c.record_count} bản ghi (${c.time_slot_count} time_slot) | <b>Min / Max:</b> ${c.min} / ${c.max}</div>
+    <div><b>Khớp nguồn:</b> <b>${c.record_count}</b> bản ghi (<code>n_rows</code>), <b>${c.sample_count || '-'}</b> mẫu đo (<code>n_samples</code>), <b>${c.time_slot_count}</b> time_slot | <b>Min / Max:</b> ${c.min} / ${c.max}</div>
     <div><b>Spec Sphere:</b> LSL=${sp.lsl_sphere ?? '-'} | Target=${sp.target_sphere ?? '-'} | USL=${sp.usl_sphere ?? '-'} (LCL=${sp.lcl ?? '-'}, UCL=${sp.ucl ?? '-'})</div>
-    <div class="text-slate-700"><b>Chi tiết:</b> ${c.message} (Độ lệch: ${c.deviation})</div>`;
+    <div class="text-slate-700"><b>Chi tiết:</b> ${c.message} (Độ lệch: ${c.deviation})</div>
+    ${tsList ? `<div class="pt-1 space-y-1"><div class="font-semibold text-slate-600">Chi tiết các time_slot gộp:</div>${tsList}</div>` : ''}`;
   document.getElementById("sphere-cell-modal").classList.remove("hidden");
 }
 

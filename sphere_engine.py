@@ -59,7 +59,10 @@ def _norm_shift(sh: str) -> str:
 
 
 def match_record_to_sphere_spec(rec: Dict[str, Any], sp: Dict[str, Any]) -> bool:
-    """Match a monitoring_records row to a sphere_specs row with strict name normalization."""
+    """
+    Strict 6-key match: (line, item, process, machine, needle) after .strip() & case-insensitive normalization.
+    Prevents mixing Bond Weight Shield Can vs Push Test Shield Can, and Hook (X1) vs Hook (X2).
+    """
     if _norm_line(rec.get("line") or "") != _norm_line(sp.get("line") or ""):
         return False
 
@@ -68,32 +71,36 @@ def match_record_to_sphere_spec(rec: Dict[str, Any], sp: Dict[str, Any]) -> bool
     rec_mc = _norm_mc(rec.get("machine") or "")
     rec_nd = _norm_needle(rec.get("needle") or "")
 
-    mon_key = (sp.get("monitoring_process_key") or "").strip()
+    sp_item = (sp.get("item") or "").strip()
+    sp_proc = (sp.get("process") or "").strip()
+    mon_key = (sp.get("monitoring_process_key") or sp_proc).strip()
     sp_mc = _norm_mc(sp.get("mc") or "")
     sp_nd = _norm_needle(sp.get("needle") or "")
 
-    # Strip trailing "(Bond Weight)" / "(Push Test)" if present in process name
-    rec_proc_clean = rec_proc.split("(")[0].strip() if rec_proc.lower().endswith(("(bond weight)", "(grease weight)", "(push test)")) else rec_proc
-
-    if sp.get("is_one_sided"):
-        # Push Test: match item == 'Push Test' & process == mon_key (ignore machine/needle)
-        return rec_item.lower() == "push test" and (
-            rec_proc.lower() == mon_key.lower() or rec_proc_clean.lower() == mon_key.lower()
-        )
-
-    # Bond / Grease (2-sided)
-    if rec_item.lower() == "push test":
+    # 1. Strict ITEM match (Bond Weight vs Grease Weight vs Push Test)
+    if rec_item.lower() != sp_item.lower():
         return False
 
-    proc_matched = rec_proc.lower() == mon_key.lower() or rec_proc_clean.lower() == mon_key.lower()
+    # Strip trailing "(Bond Weight)" / "(Grease Weight)" / "(Push Test)" if present
+    rec_proc_clean = rec_proc.split("(")[0].strip() if rec_proc.lower().endswith(("(bond weight)", "(grease weight)", "(push test)")) else rec_proc
+
+    if sp.get("is_one_sided") or sp_item.lower() == "push test":
+        # Push Test: Needle must be empty (''), process matches mon_key or sp_proc
+        if rec_nd != "":
+            return False
+        return rec_proc.lower() in (mon_key.lower(), sp_proc.lower()) or rec_proc_clean.lower() in (mon_key.lower(), sp_proc.lower())
+
+    # Bond / Grease (2-sided): strict process + machine + needle
+    proc_matched = rec_proc.lower() in (mon_key.lower(), sp_proc.lower()) or rec_proc_clean.lower() in (mon_key.lower(), sp_proc.lower())
     if not proc_matched and mon_key in ("Hook (X1)", "Hook (X2)") and rec_proc.lower() == "hook cover":
-        proc_matched = True
+        # Hook Cover alias: disambiguate strictly by MC1 (X1) vs MC1 (X2)
+        proc_matched = (mon_key == "Hook (X1)" and rec_mc.lower() == "mc1 (x1)") or (mon_key == "Hook (X2)" and rec_mc.lower() == "mc1 (x2)")
     if not proc_matched:
         return False
 
     if sp_mc and rec_mc.lower() != sp_mc.lower():
         return False
-    if sp_nd and rec_nd != sp_nd:
+    if rec_nd != sp_nd:
         return False
     return True
 
@@ -243,26 +250,46 @@ def compute_sphere_matrix(
     # Group samples per (spec_id, measure_date, shift) ignoring time_slot; track BEFORE vs AFTER separately
     buckets_by_stage: Dict[Tuple[int, str, str, str], Dict[str, Any]] = {}
     matched_records = 0
+    unmapped_counts: Dict[Tuple[str, str, str, str, str], int] = {}
+    unmapped_total = 0
+
     for rec in mon_rows:
         samples = extract_samples(rec, use_after=False, as_decimal=True)
         if not samples:
             continue
         m_date = rec["measure_date"]
         shift = _norm_shift(rec.get("shift") or "Day")
-        ts = (rec.get("time_slot") or "").strip()
+        ts = (rec.get("time_slot") or "").strip() or "Time 1"
         rec_stg = (rec.get("data_stage") or "BEFORE").strip().upper()
+        rec_matched_any = False
         for sp in specs:
             if match_record_to_sphere_spec(rec, sp):
+                rec_matched_any = True
                 matched_records += 1
                 key = (sp["id"], m_date, shift, rec_stg)
                 if key not in buckets_by_stage:
-                    buckets_by_stage[key] = {"vals": [], "rec_ids": set(), "time_slots": set(), "manual_edited": False}
+                    buckets_by_stage[key] = {"vals": [], "rec_ids": set(), "time_slots": set(), "ts_details": [], "manual_edited": False}
                 buckets_by_stage[key]["vals"].extend(samples)
                 buckets_by_stage[key]["rec_ids"].add(rec["id"])
-                if ts:
-                    buckets_by_stage[key]["time_slots"].add(ts)
+                buckets_by_stage[key]["time_slots"].add(ts)
+                buckets_by_stage[key]["ts_details"].append({
+                    "id": rec["id"],
+                    "time_slot": ts,
+                    "samples": [str(x) for x in samples],
+                    "data_stage": rec_stg,
+                })
                 if rec.get("is_manual_edited") == 1:
                     buckets_by_stage[key]["manual_edited"] = True
+        if not rec_matched_any:
+            unmapped_total += 1
+            ukey = (
+                (rec.get("item") or "").strip(),
+                (rec.get("process") or "").strip(),
+                _norm_line(rec.get("line") or ""),
+                _norm_mc(rec.get("machine") or ""),
+                _norm_needle(rec.get("needle") or ""),
+            )
+            unmapped_counts[ukey] = unmapped_counts.get(ukey, 0) + 1
 
     # Resolve effective bucket per (spec_id, measure_date, shift): prefer AFTER when stage_filter == 'ALL'
     buckets: Dict[Tuple[int, str, str], Dict[str, Any]] = {}
@@ -290,6 +317,8 @@ def compute_sphere_matrix(
             min(vals), max(vals),
         )
         cell["is_manual_edited"] = bkt["manual_edited"]
+        cell["sample_count"] = len(vals)
+        cell["time_slot_details"] = bkt["ts_details"]
         sp_key = str(sp_id)
         matrix.setdefault(sp_key, {}).setdefault(m_date, {})[shift] = cell
 
@@ -320,6 +349,11 @@ def compute_sphere_matrix(
             })
 
     alerts_list.sort(key=lambda x: ({"CRITICAL": 0, "WARNING": 1, "TARGET_DRIFT": 2}.get(x["status"], 9), x["measure_date"], x["line"]))
+    unmapped_items = [
+        {"item": k[0], "process": k[1], "line": k[2], "machine": k[3], "needle": k[4], "count": cnt}
+        for k, cnt in sorted(unmapped_counts.items(), key=lambda x: -x[1])
+    ]
+
     return {
         "model": model,
         "from_date": dates[0],
@@ -329,6 +363,8 @@ def compute_sphere_matrix(
         "matrix": matrix,
         "alerts_summary": alerts_summary,
         "alerts_list": alerts_list,
+        "unmapped_count": unmapped_total,
+        "unmapped_items": unmapped_items[:30],
         "debug_counts": {
             "monitoring_rows_in_range": len(mon_rows),
             "matched_records": matched_records,
@@ -371,9 +407,9 @@ def export_sphere_excel(
     fill_drift = PatternFill("solid", fgColor="FEF9C3")
     font_drift = Font(name="Aptos Narrow", size=11, color="854D0E")
 
-    # 18 header merges B2:T3
+    # 18 header merges B2:T3 (D=ITEM, E=Process)
     v_headers = [
-        ("B", "PRODUCT"), ("C", "MODEL"), ("D", "PROCESS"), ("E", "ITEM"),
+        ("B", "PRODUCT"), ("C", "MODEL"), ("D", "ITEM"), ("E", "Process"),
         ("F", "SPL"), ("G", "MC"), ("H", "Needle"), ("I", "Line"),
         ("L", "LSL_Sphere"), ("M", "TARGET_Sphere"), ("N", "USL_Sphere"),
         ("O", "LSL"), ("P", "TARGET"), ("Q", "USL"),
@@ -423,8 +459,8 @@ def export_sphere_excel(
     for sp in specs:
         sp_id = str(sp["id"])
         meta_vals = [
-            sp.get("product", "MAIN"), sp.get("model", model), sp.get("process", "MEASUREMENT"),
-            sp.get("item", ""), sp.get("spl", ""), sp.get("mc", ""), sp.get("needle", ""), sp.get("line", ""),
+            sp.get("product", "MAIN"), sp.get("model", model), sp.get("item", ""),
+            sp.get("process", ""), sp.get("spl", ""), sp.get("mc", ""), sp.get("needle", ""), sp.get("line", ""),
             sp.get("lcl"), sp.get("ucl"),
             sp.get("lsl_sphere"), sp.get("target_sphere"), sp.get("usl_sphere"),
             sp.get("lsl"), sp.get("target"), sp.get("usl"),
